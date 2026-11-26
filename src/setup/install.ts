@@ -7,11 +7,15 @@ import { PKG_DIR, inHome, memHome, nodePath, writeAtomic } from "../core/paths.j
 import { reindex } from "../core/search-index.js";
 import { installJob, removeJob } from "./schedule.js";
 import { cloneInto, commitAll, ensureRepo, setRemote } from "./sync.js";
+import { DEFAULT_COMMAND } from "../llm.js";
 
 export type Tool = "claude" | "cursor";
 export type Scope = "user" | "project";
-interface Entry { tool: Tool; scope: Scope; dir: string; blocks: string[]; created: string[]; mcp: string; agentsImport?: string }
-interface State { installs: Entry[]; jobs: string[] }
+interface Entry { tool: Tool; scope: Scope; dir: string; blocks: string[]; created: string[]; mcp: string; agentsImport?: string; cliOnly?: boolean }
+interface State { installs: Entry[]; jobs: string[]; sync?: { mode: "off" | "manual" | "auto"; remote?: string } }
+
+const MANAGED_YAML = "# Managed by `mem setup`: do not edit here.\n# Edit templates/memory.config.yaml in the agent-memory repo, then run `mem setup` again.\n\n";
+const MANAGED_MD = "<!-- Managed by `mem setup`: do not edit here. Edit templates/policy.md in the agent-memory repo, then run `mem setup` again. -->\n\n";
 
 const START = "<!-- agent-memory:start -->", END = "<!-- agent-memory:end -->";
 const SERVER = "agent-memory";
@@ -19,7 +23,10 @@ const stateFile = () => inHome(".install.json");
 const readState = (): State => (fs.existsSync(stateFile()) ? JSON.parse(fs.readFileSync(stateFile(), "utf8")) : { installs: [], jobs: [] });
 const writeState = (s: State) => fs.writeFileSync(stateFile(), JSON.stringify(s, null, 2));
 
-const instructions = () => fs.readFileSync(path.join(PKG_DIR, "templates", "instructions.md"), "utf8").trim();
+/** CLI-only mode (--no-mcp): no MCP entries, and rules that use the `mem` command only. */
+let cliOnly = false;
+const instructions = (cli = cliOnly) =>
+  fs.readFileSync(path.join(PKG_DIR, "templates", cli ? "instructions-cli.md" : "instructions.md"), "utf8").trim();
 const block = () => `${START}\n${instructions()}\n${END}`;
 const serverCmd = () => ({ command: nodePath(), args: [path.join(PKG_DIR, "dist", "cli.js"), "mcp"], env: { MEM_HOME: memHome() } });
 
@@ -56,11 +63,14 @@ function installClaude(scope: Scope, dir: string): { entry: Entry; notes: string
     const f = path.join(os.homedir(), ".claude", "CLAUDE.md");
     if (upsertBlock(f)) e.created.push(f);
     e.blocks.push(f);
-    spawnSync("claude", ["mcp", "remove", "--scope", "user", SERVER], { stdio: "ignore" });
-    const s = serverCmd();
-    const r = spawnSync("claude", ["mcp", "add", "--scope", "user", SERVER, "-e", `MEM_HOME=${s.env.MEM_HOME}`, "--", s.command, ...s.args], { encoding: "utf8" });
-    if (r.error || r.status !== 0) notes.push(`Claude Code CLI not found or failed; add the MCP server yourself: claude mcp add --scope user ${SERVER} -e MEM_HOME=${s.env.MEM_HOME} -- ${s.command} ${s.args.join(" ")}`);
-    else e.mcp = "claude-user";
+    if (cliOnly) notes.push(CLAUDE_ALLOW);
+    else {
+      spawnSync("claude", ["mcp", "remove", "--scope", "user", SERVER], { stdio: "ignore" });
+      const s = serverCmd();
+      const r = spawnSync("claude", ["mcp", "add", "--scope", "user", SERVER, "-e", `MEM_HOME=${s.env.MEM_HOME}`, "--", s.command, ...s.args], { encoding: "utf8" });
+      if (r.error || r.status !== 0) notes.push(`Claude Code CLI not found or failed; add the MCP server yourself: claude mcp add --scope user ${SERVER} -e MEM_HOME=${s.env.MEM_HOME} -- ${s.command} ${s.args.join(" ")}`);
+      else e.mcp = "claude-user";
+    }
   } else {
     const f = path.join(dir, "CLAUDE.md"), agents = path.join(dir, "AGENTS.md");
     // Claude Code ignores AGENTS.md once a CLAUDE.md exists, so import it explicitly.
@@ -72,30 +82,41 @@ function installClaude(scope: Scope, dir: string): { entry: Entry; notes: string
       notes.push("added @AGENTS.md to CLAUDE.md so Claude Code keeps reading your AGENTS.md");
     }
     e.blocks.push(f);
-    const mcp = path.join(dir, ".mcp.json");
-    if (addServer(mcp)) e.created.push(mcp);
-    e.mcp = mcp;
-    notes.push("Claude Code asks once to approve the project MCP server the first time you open this folder");
+    if (cliOnly) notes.push(CLAUDE_ALLOW);
+    else {
+      const mcp = path.join(dir, ".mcp.json");
+      if (addServer(mcp)) e.created.push(mcp);
+      e.mcp = mcp;
+      notes.push("Claude Code asks once to approve the project MCP server the first time you open this folder");
+    }
   }
   return { entry: e, notes };
 }
+
+const CLAUDE_ALLOW = 'no MCP: the AI uses the `mem` command. To skip a permission prompt each time, allow it in ~/.claude/settings.json: { "permissions": { "allow": ["Bash(mem:*)"] } }';
+const CURSOR_ALLOW = "no MCP: the AI uses the `mem` command in the terminal. To skip the approval each time, add `mem` to Cursor Settings > Agent > auto-run command allowlist (if your company allows it)";
 
 function installCursor(scope: Scope, dir: string): { entry: Entry; notes: string[] } {
   const notes: string[] = [];
   const e: Entry = { tool: "cursor", scope, dir, blocks: [], created: [], mcp: "" };
   if (scope === "user") {
-    const mcp = path.join(os.homedir(), ".cursor", "mcp.json");
-    if (addServer(mcp)) e.created.push(mcp);
-    e.mcp = mcp;
-    notes.push("Cursor keeps user-wide rules in its settings: paste the output of `mem instructions` into Cursor Settings > Rules > User Rules");
+    if (!cliOnly) {
+      const mcp = path.join(os.homedir(), ".cursor", "mcp.json");
+      if (addServer(mcp)) e.created.push(mcp);
+      e.mcp = mcp;
+    }
+    notes.push(`Cursor keeps user-wide rules in its settings: paste the output of \`mem instructions${cliOnly ? " --cli" : ""}\` into Cursor Settings > Rules > User Rules`);
   } else {
     const rule = path.join(dir, ".cursor", "rules", "agent-memory.mdc");
     writeAtomic(rule, `---\ndescription: Long-term memory (agent-memory)\nalwaysApply: true\n---\n${block()}\n`);
     e.created.push(rule);
-    const mcp = path.join(dir, ".cursor", "mcp.json");
-    if (addServer(mcp)) e.created.push(mcp);
-    e.mcp = mcp;
+    if (!cliOnly) {
+      const mcp = path.join(dir, ".cursor", "mcp.json");
+      if (addServer(mcp)) e.created.push(mcp);
+      e.mcp = mcp;
+    }
   }
+  if (cliOnly) notes.push(CURSOR_ALLOW);
   return { entry: e, notes };
 }
 
@@ -103,38 +124,56 @@ function installCursor(scope: Scope, dir: string): { entry: Entry; notes: string
 export interface SetupOptions {
   tools: Tool[]; scope: Scope; dir?: string; from?: string;
   sync?: { mode: "off" | "manual" | "auto"; remote?: string }; schedule?: boolean;
+  mcp?: boolean; // false = CLI only (company blocks MCP)
 }
 
 export function setup(o: SetupOptions): string[] {
   const log: string[] = [];
+  cliOnly = o.mcp === false;
   if (o.from) { cloneInto(o.from); log.push(`memory downloaded from ${o.from}`); }
   fs.mkdirSync(memHome(), { recursive: true });
-  for (const [file, tpl] of [["memory.config.yaml", TEMPLATE_CONFIG], ["policy.md", path.join(PKG_DIR, "templates", "policy.md")]] as const)
-    if (!fs.existsSync(inHome(file))) fs.copyFileSync(tpl, inHome(file));
+  const state = readState();
+
+  // Settings come from the repo's templates/ (source of truth): overwritten on every setup.
+  // Notes, recipes, boards and stats are data and are never touched.
+  writeAtomic(inHome("memory.config.yaml"), MANAGED_YAML + fs.readFileSync(TEMPLATE_CONFIG, "utf8"));
+  writeAtomic(inHome("policy.md"), MANAGED_MD + fs.readFileSync(path.join(PKG_DIR, "templates", "policy.md"), "utf8"));
   for (const d of ["global", "projects", "apps", "stats"]) fs.mkdirSync(inHome(d), { recursive: true });
   ensureRepo();
-  log.push(`memory folder ready (${memHome()})`);
+  log.push(`memory folder ready (${memHome()}), settings copied from ${path.join(PKG_DIR, "templates")}`);
 
-  if (o.sync) {
-    setConfigValue("sync.mode", o.sync.mode);
-    if (o.sync.remote) { setConfigValue("sync.remote", o.sync.remote); setRemote(o.sync.remote); }
-    if (o.sync.mode !== "off") log.push(`backup: ${o.sync.remote || loadConfig().sync.remote} (${o.sync.mode})`);
+  // Values chosen during setup (not in the template) are remembered per machine and put back.
+  const syncChoice = o.sync ?? state.sync;
+  if (syncChoice) {
+    setConfigValue("sync.mode", syncChoice.mode);
+    if (syncChoice.remote) { setConfigValue("sync.remote", syncChoice.remote); setRemote(syncChoice.remote); }
+    if (syncChoice.mode !== "off") log.push(`backup: ${syncChoice.remote || loadConfig().sync.remote} (${syncChoice.mode})`);
+    state.sync = syncChoice;
   }
-  const claudePath = spawnSync("which", ["claude"], { encoding: "utf8" }).stdout?.trim();
-  if (claudePath && loadConfig().llm.command === "claude") setConfigValue("llm.command", claudePath); // scheduler has a short PATH
+  // Save the full path of the AI command: the scheduler runs with a short PATH.
+  const llm = loadConfig().llm;
+  const provider = llm.provider === "cursor" ? "cursor" : "claude";
+  const wanted = llm.command || DEFAULT_COMMAND[provider];
+  const found = spawnSync("which", [wanted], { encoding: "utf8" }).stdout?.trim();
+  if (found) { setConfigValue("llm.command", found); log.push(`cleanup AI: ${provider} (${found})`); }
+  else log.push(`  note: "${wanted}" not found, so the weekly cleanup can't call the AI. Install it, or set llm.provider in templates/memory.config.yaml (claude or cursor) and run mem setup again`);
 
-  const state = readState();
   const dir = path.resolve(o.dir ?? process.cwd());
   for (const tool of o.tools) {
     const { entry, notes } = tool === "claude" ? installClaude(o.scope, dir) : installCursor(o.scope, dir);
+    entry.cliOnly = cliOnly;
     const prev = state.installs.find((x) => x.tool === tool && x.scope === o.scope && x.dir === entry.dir);
     if (prev) { // re-running setup must not forget what the first run created
       entry.created = [...new Set([...prev.created, ...entry.created])];
       entry.agentsImport ??= prev.agentsImport;
+      if (cliOnly && prev.mcp) { // switched to --no-mcp: remove the old MCP entry
+        if (prev.mcp === "claude-user") spawnSync("claude", ["mcp", "remove", "--scope", "user", SERVER], { stdio: "ignore" });
+        else dropServer(prev.mcp);
+      }
     }
     state.installs = state.installs.filter((x) => x !== prev);
     state.installs.push(entry);
-    log.push(`${tool === "claude" ? "Claude Code" : "Cursor"} connected (${o.scope === "user" ? "all projects" : dir})`, ...notes.map((n) => `  note: ${n}`));
+    log.push(`${tool === "claude" ? "Claude Code" : "Cursor"} connected (${o.scope === "user" ? "all projects" : dir}${cliOnly ? ", mem command, no MCP" : ""})`, ...notes.map((n) => `  note: ${n}`));
   }
   if (o.schedule !== false) {
     const cfg = loadConfig();

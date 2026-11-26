@@ -66,7 +66,9 @@ export function readClaudeTranscripts(days: number, max: number): UserMsg[] {
 function group(notes: Note[]): Note[][] {
   const parent = notes.map((_, i) => i);
   const find = (i: number): number => (parent[i] === i ? i : (parent[i] = find(parent[i])));
-  const toks = notes.map((n) => words(`${n.name.replace(/-/g, " ")} ${n.tags.join(" ")} ${n.summary}`));
+  // light stemming so "deploys"/"deploy" and "mornings"/"morning" count as the same word
+  const stem = (w: string) => (w.length > 4 ? w.replace(/(ing|es|s)$/, "") : w);
+  const toks = notes.map((n) => new Set([...words(`${n.name.replace(/-/g, " ")} ${n.tags.join(" ")} ${n.summary}`)].map(stem)));
   const sameTags = (a: Note, b: Note) => a.tags.length >= 2 && a.tags.length === b.tags.length && a.tags.every((t) => b.tags.includes(t));
   for (let i = 0; i < notes.length; i++)
     for (let j = i + 1; j < notes.length; j++)

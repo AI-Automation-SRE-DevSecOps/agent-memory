@@ -5,8 +5,7 @@ import * as mem from "./core/memory.js";
 import { ask } from "./core/router.js";
 import { policyText } from "./core/policy.js";
 import * as board from "./board.js";
-import { findRecipe, getRecipe, saveRecipe } from "./recipes/registry.js";
-import { parseCheck, runRecipe } from "./recipes/runner.js";
+import { describe, findRecipe, getRecipe, recordResult, saveRecipe } from "./recipes/registry.js";
 
 /** MCP server: the same memory actions as the CLI, for Claude Code, Cursor and any MCP client. */
 export async function startMcp() {
@@ -60,32 +59,35 @@ POLICY:\n${policyText()}`,
   }, (a) => run(() => ask(a.question, a.mode ?? "auto", cwd(a.project_dir))));
 
   s.registerTool("recipe_find", {
-    description: "Look for a saved script for a repeated task (by goal and URL). Use before doing a browser/automation task by hand.",
+    description: "Look for a saved working script for a repeated task (by goal and URL). Use before doing a browser/automation task step by step. Returns the script path, inputs, secrets (env names) and how to check success; run it yourself, then report with recipe_result.",
     inputSchema: { goal: z.string(), url: z.string().optional(), project_dir: dirArg },
-  }, (a) => run(() => { const f = findRecipe(a.goal, a.url, cwd(a.project_dir)); return f ? { found: true, id: `${f.recipe.scope}/recipes/${f.recipe.name}`, version: f.recipe.current_version, goal: f.recipe.goal, match: Math.round(f.score * 100) / 100 } : { found: false }; }));
+  }, (a) => run(() => { const f = findRecipe(a.goal, a.url, cwd(a.project_dir)); return f ? { found: true, ...describe(f.recipe), match: Math.round(f.score * 100) / 100 } : { found: false }; }));
 
-  s.registerTool("recipe_run", {
-    description: "Replay a saved script without the LLM and check it worked. On failure you get the error and the failing page (failure_html) so you can fix the script and recipe_save it.",
-    inputSchema: { id: z.string(), url: z.string().optional(), inputs: z.record(z.string(), z.string()).optional(), project_dir: dirArg },
-  }, (a) => run(() => { const r = getRecipe(a.id, cwd(a.project_dir)); if (!r) throw new Error("recipe not found"); return runRecipe(r, a.url, a.inputs ?? {}); }));
+  s.registerTool("recipe_get", {
+    description: "Details of one saved recipe: script path, runtime, inputs, secrets (env names), success check, side effects, track record.",
+    inputSchema: { id: z.string(), project_dir: dirArg },
+  }, (a) => run(() => { const r = getRecipe(a.id, cwd(a.project_dir)); if (!r) throw new Error("recipe not found"); return describe(r); }));
+
+  s.registerTool("recipe_result", {
+    description: "Report how running a saved recipe went (success or fail). If it failed, fix the script and save it again with recipe_save (new version). Never retry or repair a recipe with side_effects without asking the user.",
+    inputSchema: { id: z.string(), outcome: z.enum(["success", "fail"]), note: z.string().optional().describe("short reason, e.g. the error"), project_dir: dirArg },
+  }, (a) => run(() => recordResult(a.id, a.outcome === "success", cwd(a.project_dir), a.note)));
 
   s.registerTool("recipe_save", {
-    description: "Save a working script as a recipe (same name = new version, old kept). Put secrets in inputs from env vars, never in the script. Mark side_effects for payments, deletes, submits.",
+    description: "Save a WORKING script as a recipe (same name = new version, old versions kept). Read secrets from env variables in the script and list them in secrets; never put secret values in the script. Set side_effects for payments, deletes, submits.",
     inputSchema: {
-      goal: z.string(), script_file: z.string().describe("path of the working script"), runtime: z.string().optional().describe("playwright (default) | bash | python | any configured runtime"),
-      name: z.string().optional(), url: z.string().optional(), checks: z.array(z.string()).optional().describe('e.g. "file_exists:report.csv:month,total", "stdout:done", "exit_zero"'),
-      inputs: z.record(z.string(), z.string()).optional().describe("name -> default value"), secrets: z.record(z.string(), z.string()).optional().describe("name -> ENV_VAR"),
+      goal: z.string(), script_file: z.string().describe("path of the working script"), runtime: z.string().optional().describe("what runs it, e.g. playwright (default), bash, python"),
+      name: z.string().optional().describe("reuse the name to save a new version"), url: z.string().optional(),
+      checks: z.array(z.string()).optional().describe('how to verify success, e.g. "file report.csv exists with a month,total header"'),
+      inputs: z.record(z.string(), z.string()).optional().describe("input name -> default value"), secrets: z.record(z.string(), z.string()).optional().describe("input name -> ENV variable name"),
       side_effects: z.boolean().optional(), scope: z.string().optional(), project_dir: dirArg,
     },
   }, (a) => run(async () => {
     const fs = await import("node:fs");
-    const inputs = {
-      ...Object.fromEntries(Object.entries(a.inputs ?? {}).map(([k, v]) => [k, { from: "arg" as const, default: v }])),
-      ...Object.fromEntries(Object.entries(a.secrets ?? {}).map(([k, env]) => [k, { from: "env" as const, env, secret: true }])),
-    };
-    const r = saveRecipe({ goal: a.goal, code: fs.readFileSync(a.script_file, "utf8"), runtime: a.runtime, name: a.name, url: a.url, scope: a.scope,
-      inputs, success_check: (a.checks ?? []).map(parseCheck), side_effects: a.side_effects, cwd: cwd(a.project_dir) });
-    return { id: `${r.recipe.scope}/recipes/${r.recipe.name}`, version: r.version, created: r.created };
+    const path = await import("node:path");
+    const r = saveRecipe({ goal: a.goal, code: fs.readFileSync(a.script_file, "utf8"), ext: path.extname(a.script_file), runtime: a.runtime, name: a.name, url: a.url,
+      scope: a.scope, inputs: a.inputs, secrets: a.secrets, success_check: a.checks, side_effects: a.side_effects, cwd: cwd(a.project_dir) });
+    return { id: `${r.recipe.scope}/recipes/${r.recipe.name}`, version: r.version, created: r.created, script: describe(r.recipe).script };
   }));
 
   s.registerTool("board_read", {

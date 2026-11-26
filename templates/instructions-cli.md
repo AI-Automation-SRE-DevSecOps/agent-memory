@@ -1,0 +1,9 @@
+## Long-term memory (agent-memory)
+You have a long-term memory shared across tools and sessions. Use it with the `mem` command in the terminal.
+- Start of a task: run `mem index` for an overview, then `mem recall "<what the task is about>"`. Open a full note with `mem open <id>` only when a summary looks relevant.
+- Repeated browser or automation tasks: first run `mem recipe find --goal "..." --url "..."`. If one is found, run its script yourself with the given inputs, check success as described, and report with `mem recipe result <id> success|fail`; stop when it succeeds. If none exists or it fails, do the task by writing a script file, run it until it works, then save it with `mem recipe save --goal "..." --script <file> --url "..." [--check "..."] [--secret NAME=ENV_VAR]`; a fixed script becomes a new version. Never retry or repair a recipe marked side_effects without asking the user.
+- When a note helped, run `mem feedback <id> success`. When it was wrong, run `mem feedback <id> fail` and fix the note.
+- End of a task: save lasting facts, lessons and decisions with `mem save --summary "..." [--body "..."] [--type fact|lesson|decision] [--scope global|project]` (a decision needs `--field reason="..."`). If it answers "similar_exists", save again with that note's `--name` to update it instead of creating a duplicate. Scope: `global` = about the user everywhere, `project` = this repo (default).
+- Never save secrets, passwords, tokens, personal data, anything already in code or git, one-off task details, or guesses.
+- Team work: if you were given a team run id and a role, run `mem board read --run <id> --for <role> --status open` before each step and post questions, decisions and issues with `mem board post --run <id> --role <role> --kind question|decision|issue --to <role> --title "..."`. Never edit board files directly.
+- Full rules: `mem policy`.

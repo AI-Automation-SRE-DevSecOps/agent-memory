@@ -4,7 +4,6 @@ import YAML from "yaml";
 import { PKG_DIR, inHome } from "./paths.js";
 
 export interface TypeSpec { required: string[]; optional?: string[] }
-export interface RuntimeSpec { cmd: string; ext: string }
 
 export interface Config {
   scopes: string[];
@@ -17,14 +16,15 @@ export interface Config {
     schedule: string; auto_apply: boolean; max_delete_percent: number; instructions: string;
     transcripts: { claude_code: boolean; days: number; max_messages: number };
   };
-  recipes: { runtimes: Record<string, RuntimeSpec>; min_match_score: number; never_auto_repair: string[]; step_timeout_ms: number };
-  llm: { command: string; model: string; max_budget_usd: number };
+  recipes: { min_match_score: number; side_effect_words: string[] };
+  llm: { provider: "claude" | "cursor"; command: string; model: string; max_budget_usd: number };
   routing: { memory_min_coverage: number; top_k: number; doc_intent_terms?: string[] };
   vector_db: Record<string, unknown>[];
   policy: { file: string; block_patterns: string[] };
   sync: { mode: "off" | "manual" | "auto"; remote: string; schedule: string };
 }
 
+/** The repo's templates/ folder is the source of truth; setup copies it into the memory folder. */
 export const TEMPLATE_CONFIG = path.join(PKG_DIR, "templates", "memory.config.yaml");
 export const configFile = () => inHome("memory.config.yaml");
 

@@ -50,6 +50,49 @@ test("setup (project scope) writes marked blocks, keeps AGENTS.md readable, unin
   assert.equal(fs.readFileSync(path.join(s.repo, "AGENTS.md"), "utf8"), "# Team rules\nUse pnpm.\n");
 });
 
+test("setup --no-mcp (company blocks MCP): rules use the mem command, no MCP config written", () => {
+  const s = sandbox();
+  const out = s.run(["setup", "--tools", "cursor,claude", "--scope", "project", "--no-mcp", "--no-schedule", "--yes"]).out;
+  assert.match(out, /no MCP/);
+  const rule = fs.readFileSync(path.join(s.repo, ".cursor", "rules", "agent-memory.mdc"), "utf8");
+  assert.match(rule, /mem recall/);
+  assert.doesNotMatch(rule, /memory_recall/);
+  assert.ok(!fs.existsSync(path.join(s.repo, ".cursor", "mcp.json")));
+  assert.ok(!fs.existsSync(path.join(s.repo, ".mcp.json")));
+  assert.match(fs.readFileSync(path.join(s.repo, "CLAUDE.md"), "utf8"), /mem save --summary/);
+  assert.match(s.run(["instructions", "--cli"]).out, /mem index/);
+  // switching an MCP install to --no-mcp removes the old MCP entry
+  const t = sandbox();
+  t.run(["setup", "--tools", "cursor", "--scope", "project", "--no-schedule", "--yes"]);
+  assert.ok(JSON.parse(fs.readFileSync(path.join(t.repo, ".cursor", "mcp.json"), "utf8")).mcpServers["agent-memory"]);
+  t.run(["setup", "--tools", "cursor", "--scope", "project", "--no-mcp", "--no-schedule", "--yes"]);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(t.repo, ".cursor", "mcp.json"), "utf8")).mcpServers["agent-memory"], undefined);
+});
+
+test("re-running setup: repo templates overwrite settings and rules, notes and setup choices are kept", () => {
+  const s = sandbox();
+  s.run(["setup", "--tools", "cursor", "--scope", "project", "--sync", "git@example.com:you/mem.git", "--sync-mode", "manual", "--no-schedule", "--yes"]);
+  s.json(["save", "--summary", "User prefers short answers", "--scope", "global", "--name", "short-answers"]);
+  s.run(["feedback", "short-answers", "success"]);
+  const cfg = path.join(s.mem, "memory.config.yaml"), rule = path.join(s.repo, ".cursor", "rules", "agent-memory.mdc");
+  assert.match(fs.readFileSync(cfg, "utf8"), /^# Managed by `mem setup`/);
+  // edits made directly in the copies are overwritten by the next setup
+  fs.writeFileSync(cfg, fs.readFileSync(cfg, "utf8").replace("top_k: 5", "top_k: 99"));
+  fs.writeFileSync(path.join(s.mem, "policy.md"), "hand edited\n");
+  fs.writeFileSync(rule, fs.readFileSync(rule, "utf8").replace("Long-term memory", "HAND EDIT"));
+  s.run(["setup", "--tools", "cursor", "--scope", "project", "--no-schedule", "--yes"]);
+  assert.match(fs.readFileSync(cfg, "utf8"), /top_k: 5/);
+  assert.doesNotMatch(fs.readFileSync(path.join(s.mem, "policy.md"), "utf8"), /hand edited/);
+  assert.doesNotMatch(fs.readFileSync(rule, "utf8"), /HAND EDIT/);
+  // setup choices (backup repo) survive a re-run without flags
+  assert.match(fs.readFileSync(cfg, "utf8"), /mode: manual/);
+  assert.match(fs.readFileSync(cfg, "utf8"), /remote: "?git@example.com:you\/mem.git"?/);
+  // data is untouched
+  assert.match(s.run(["open", "short-answers"]).out, /short answers/);
+  assert.match(fs.readFileSync(path.join(s.mem, "stats", "events.jsonl"), "utf8"), /success/);
+  assert.doesNotMatch(s.run(["policy"]).out, /Managed by/);
+});
+
 test("save: scopes, required fields, secrets, duplicates, update in place", () => {
   const s = sandbox();
   s.run(["setup", "--tools", "cursor", "--scope", "project", "--no-schedule", "--yes"]);
@@ -142,6 +185,28 @@ test("dreamer: proposal, safety checks, apply merges scores, links rewritten, co
   assert.match(execFileSync("git", ["-C", s.mem, "log", "--oneline"], { encoding: "utf8" }), /memory cleanup/);
 });
 
+test("dreamer with llm.provider: cursor calls the Cursor CLI read-only and reads JSON out of a chatty reply", () => {
+  const s = sandbox();
+  s.run(["setup", "--tools", "cursor", "--scope", "project", "--no-schedule", "--yes"]);
+  const a = s.json(["save", "--summary", "Deploy runs every Friday morning", "--name", "deploy-friday"]).id;
+  const b = s.json(["save", "--summary", "Deploys happen on Friday mornings", "--name", "deploy-day", "--force"]).id;
+  // stand-in for cursor-agent: records its arguments, answers with text around a JSON plan
+  const argsLog = path.join(s.root, "args.txt"), fake = path.join(s.root, "cursor-agent");
+  const plan = { operations: [{ op: "merge", targets: [a, b], reason: "same fact",
+    note: { name: "deploy-friday", type: "fact", scope: a.split("/").slice(0, 2).join("/"), summary: "Deploys run every Friday morning", tags: [], body: "" } }] };
+  fs.writeFileSync(fake, `#!/bin/bash\nprintf '%s\\n' "$@" > ${JSON.stringify(argsLog)}\necho "Sure! Here is the plan:"\necho '\`\`\`json'\necho '${JSON.stringify(plan)}'\necho '\`\`\`'\n`);
+  fs.chmodSync(fake, 0o755);
+  const cfg = path.join(s.mem, "memory.config.yaml");
+  fs.writeFileSync(cfg, fs.readFileSync(cfg, "utf8").replace(/provider: claude/, "provider: cursor").replace(/command: .*$/m, `command: ${fake}`));
+  const rep = s.run(["dream"]).out;
+  assert.match(rep, /MERGE .*deploy-friday \+ .*deploy-day/);
+  const args = fs.readFileSync(argsLog, "utf8");
+  assert.match(args, /^-p$/m); assert.match(args, /^--mode\nask$/m); assert.match(args, /^--trust$/m);
+  assert.match(args, /Reply with ONLY one JSON object/);
+  s.json(["dream", "apply"]);
+  assert.ok(!fs.existsSync(path.join(s.mem, ...b.split("/")) + ".md"));
+});
+
 test("dreamer: mass-deletion brake stops a plan that removes too much", () => {
   const s = sandbox();
   s.run(["setup", "--tools", "cursor", "--scope", "project", "--no-schedule", "--yes"]);
@@ -179,37 +244,35 @@ test("team board: parallel writers, filters, close, promote", async () => {
   assert.match(s.run(["board", "read", "--run", "r1"]).out, /no posts/);
 });
 
-test("recipes: save, find, replay without LLM, run-task authors and repairs with one LLM call", () => {
+test("recipes: stored here, run by the workflow: save, find, get, report results, new versions", () => {
   const s = sandbox();
   s.run(["setup", "--tools", "cursor", "--scope", "project", "--no-schedule", "--yes"]);
   const env = { MEM_APP: "report-bot" };
-  // first run: no recipe, the (stub) LLM writes the script
-  const v1 = path.join(s.root, "v1.txt");
-  fs.writeFileSync(v1, '```bash\n[ "$(cat "$SITE_FILE")" = "v1" ] || { echo "button not found" >&2; exit 1; }\necho export done\n```\n');
-  const site = path.join(s.root, "site"); fs.writeFileSync(site, "v1");
-  const task = ["run-task", "--goal", "export monthly report", "--url", "http://127.0.0.1:9/app", "--runtime", "bash", "--check", "stdout:export done"];
-  const r1 = s.json(task, { env: { ...env, MEM_LLM_STUB: v1, SITE_FILE: site } });
-  assert.equal(r1.path, "authored"); assert.equal(r1.llm_calls, 1);
-  // repeat runs: replay, no LLM (stub unset: an LLM call would fail)
-  const r2 = s.json(task, { env: { ...env, SITE_FILE: site } });
-  assert.equal(r2.path, "replay"); assert.equal(r2.llm_calls, 0);
-  assert.equal(s.json(["recipe", "find", "--goal", "export the monthly report", "--url", "http://127.0.0.1:9/x"], { env }).found, true);
-  // site changes: replay fails, one LLM call repairs it, version 2 saved, version 1 kept
-  fs.writeFileSync(site, "v2");
-  const v2 = path.join(s.root, "v2.txt");
-  fs.writeFileSync(v2, '```bash\n[ "$(cat "$SITE_FILE")" = "v2" ] || exit 1\necho export done\n```\n');
-  const r3 = s.json(task, { env: { ...env, MEM_LLM_STUB: v2, SITE_FILE: site } });
-  assert.equal(r3.path, "repaired"); assert.equal(r3.recipe_version, 2); assert.equal(r3.llm_calls, 1);
-  const r4 = s.json(task, { env: { ...env, SITE_FILE: site } });
-  assert.equal(r4.path, "replay"); assert.equal(r4.recipe_version, 2);
-  const dir = path.join(s.mem, "apps", "report-bot", "recipes", "export-monthly-report");
-  assert.ok(fs.existsSync(path.join(dir, "v1.sh")) && fs.existsSync(path.join(dir, "v2.sh")));
-  // risky tasks are never repaired automatically
-  const pay = path.join(s.root, "pay.sh"); fs.writeFileSync(pay, "exit 1\n");
-  s.json(["recipe", "save", "--goal", "pay supplier invoice", "--script", pay, "--runtime", "bash", "--url", "http://127.0.0.1:9/pay"], { env });
-  const r5 = s.json(["run-task", "--goal", "pay supplier invoice", "--url", "http://127.0.0.1:9/pay"], { env, allowFail: true });
-  assert.equal(r5.path, "needs-human"); assert.equal(r5.llm_calls, 0);
-  // secrets in scripts are refused
+  const v1 = path.join(s.root, "export.mjs"); fs.writeFileSync(v1, "export default async ({ page }) => { await page.click('#export'); };\n");
+  const saved = s.json(["recipe", "save", "--goal", "export monthly report", "--script", v1, "--url", "https://site-x.example.com/app",
+    "--check", "report.csv exists with a month,total header", "--input", "month=2026-11", "--secret", "password=SITE_X_PASSWORD"], { env });
+  assert.equal(saved.id, "apps/report-bot/recipes/export-monthly-report"); assert.equal(saved.version, 1);
+  assert.ok(saved.script.endsWith("v1.mjs") && fs.existsSync(saved.script));
+  // the workflow looks it up and gets everything it needs to run it itself
+  const f = s.json(["recipe", "find", "--goal", "export the monthly report", "--url", "https://site-x.example.com/other"], { env });
+  assert.equal(f.found, true); assert.equal(f.runtime, "playwright"); assert.equal(f.script, saved.script);
+  assert.deepEqual(f.inputs, { month: "2026-11" }); assert.deepEqual(f.secrets_from_env, { password: "SITE_X_PASSWORD" });
+  assert.deepEqual(f.success_check, ["report.csv exists with a month,total header"]);
+  assert.equal(s.json(["recipe", "find", "--goal", "export monthly report", "--url", "https://other.example.com/"], { env }).found, false);
+  // the workflow reports results; failures and fixes become a new version, the old one is kept
+  s.json(["recipe", "result", saved.id, "success"], { env });
+  const fail = s.json(["recipe", "result", "export-monthly-report", "fail", "--note", "button #export not found"], { env });
+  assert.equal(fail.runs, 2); assert.equal(fail.fail, 1); assert.equal(fail.last_ok, false);
+  const v2 = path.join(s.root, "export-fixed.mjs"); fs.writeFileSync(v2, "export default async ({ page }) => { await page.click('#export-v2'); };\n");
+  const saved2 = s.json(["recipe", "save", "--goal", "export monthly report", "--script", v2], { env });
+  assert.equal(saved2.version, 2); assert.equal(saved2.created, false);
+  assert.ok(fs.existsSync(saved.script), "version 1 kept");
+  const g = s.json(["recipe", "get", saved.id], { env });
+  assert.equal(g.version, 2); assert.ok(g.script.endsWith("v2.mjs")); assert.deepEqual(g.inputs, { month: "2026-11" });
+  assert.match(s.run(["status"], { env }).out, /1 failing/);
+  // risky goals are marked side_effects; secrets in scripts are refused
+  const pay = path.join(s.root, "pay.sh"); fs.writeFileSync(pay, "echo pay\n");
+  assert.equal(s.json(["recipe", "get", s.json(["recipe", "save", "--goal", "pay supplier invoice", "--script", pay, "--runtime", "bash"], { env }).id], { env }).side_effects, true);
   const leak = path.join(s.root, "leak.sh"); fs.writeFileSync(leak, "curl -H 'Authorization: Bearer abcdefghijklmnopqrstuvwxyz123456'\n");
   assert.match(s.run(["recipe", "save", "--goal", "call api", "--script", leak, "--runtime", "bash"], { env, allowFail: true }).err, /secret/);
 });
@@ -232,7 +295,7 @@ test("MCP server: tools listed, save and recall through MCP, same notes as the C
   const client = new Client({ name: "test", version: "1" });
   await client.connect(new StdioClientTransport({ command: process.execPath, args: [CLI, "mcp"], env: s.env, cwd: s.repo }));
   const names = (await client.listTools()).tools.map((t) => t.name);
-  for (const n of ["memory_index", "memory_recall", "memory_open", "memory_save", "memory_feedback", "recipe_find", "recipe_run", "recipe_save", "board_read", "board_post"])
+  for (const n of ["memory_index", "memory_recall", "memory_open", "memory_save", "memory_feedback", "recipe_find", "recipe_get", "recipe_result", "recipe_save", "board_read", "board_post"])
     assert.ok(names.includes(n), n);
   const saved = await client.callTool({ name: "memory_save", arguments: { summary: "Tests run with vitest in watch mode", project_dir: s.repo } });
   assert.match(saved.content[0].text, /created/);

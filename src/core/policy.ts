@@ -37,5 +37,5 @@ export function checkFields(type: string, data: Record<string, unknown>): string
 /** The plain-English policy every agent follows (user's copy, or the packaged default). */
 export function policyText(): string {
   const file = inHome(loadConfig().policy.file ?? "policy.md");
-  return fs.readFileSync(fs.existsSync(file) ? file : path.join(PKG_DIR, "templates", "policy.md"), "utf8");
+  return fs.readFileSync(fs.existsSync(file) ? file : path.join(PKG_DIR, "templates", "policy.md"), "utf8").replace(/^<!--[\s\S]*?-->\s*/, "");
 }

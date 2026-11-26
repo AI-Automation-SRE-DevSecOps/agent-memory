@@ -4,7 +4,7 @@ import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 
-/** Folder this package is installed in (holds templates/ and runtimes/). */
+/** Folder this package is installed in (holds templates/). */
 export const PKG_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 
 /** The memory folder. Override with MEM_HOME. */

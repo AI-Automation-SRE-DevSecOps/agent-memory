@@ -9,9 +9,8 @@ import { reindex } from "./core/search-index.js";
 import { compact } from "./core/stats.js";
 import * as board from "./board.js";
 import { applyDream, discardDream, dream, pendingDreams, scheduledRun } from "./dreamer.js";
-import { findRecipe, getRecipe, listRecipes, recipeId, recipeStats, saveRecipe, type InputSpec } from "./recipes/registry.js";
-import { parseCheck, runRecipe } from "./recipes/runner.js";
-import { runTask } from "./recipes/run-task.js";
+import { describe, findRecipe, getRecipe, listRecipes, recipeId, recipeStats, recordResult, saveRecipe } from "./recipes/registry.js";
+import path from "node:path";
 import { instructionsText, setup, uninstall, type Scope, type Tool } from "./setup/install.js";
 import { status } from "./setup/status.js";
 import { sync } from "./setup/sync.js";
@@ -23,6 +22,7 @@ const HELP = `mem: portable long-term memory for AI agents
 Setup (you):
   mem setup                      connect Claude Code / Cursor (asks a few questions)
   mem setup --from <git-url>     same, on another computer, with your memory backup
+  mem setup --no-mcp             when your company blocks MCP: the AI uses the mem command instead
   mem status                     what is stored, connected, scheduled
   mem dream [show|apply|discard <id>]   run the cleanup now / review / apply / drop a proposal
   mem sync                       backup now (git)
@@ -36,10 +36,9 @@ Used by agents and workflows:
   mem feedback <id> success|fail
   mem forget <id>
   mem ask "<question>"           memory first, then documents (vector DB)
-  mem recipe find|run|save|list  saved scripts for repeated tasks
-  mem run-task --goal ".." --url ..   replay a recipe, or let the LLM write/repair it
+  mem recipe find|get|save|result|list   saved scripts for repeated tasks (stored here, run by you)
   mem board post|read|reply|close|thread|promote|archive --run <id>
-  mem policy | mem instructions  the rules agents follow
+  mem policy | mem instructions [--cli]   the rules agents follow
 `;
 
 const listOpt = (v: unknown) => (v === undefined ? [] : Array.isArray(v) ? v.map(String) : [String(v)]);
@@ -70,7 +69,7 @@ async function main(argv: string[]) {
     // ---------- setup ----------
     case "setup": {
       const { values: v } = opts(rest, { tools: { type: "string" }, scope: { type: "string" }, sync: { type: "string" }, "sync-mode": { type: "string" },
-        from: { type: "string" }, "no-schedule": { type: "boolean" }, yes: { type: "boolean", short: "y" } });
+        from: { type: "string" }, "no-schedule": { type: "boolean" }, "no-mcp": { type: "boolean" }, yes: { type: "boolean", short: "y" } });
       let tools = v.tools ? (String(v.tools).split(",").map((s) => s.trim()) as Tool[]) : undefined;
       let scope = v.scope as Scope | undefined;
       let syncOpt: { mode: "off" | "manual" | "auto"; remote?: string } | undefined =
@@ -82,7 +81,7 @@ async function main(argv: string[]) {
       tools ??= ["claude", "cursor"]; scope ??= "user";
       for (const t of tools) if (t !== "claude" && t !== "cursor") throw new Error(`unknown tool "${t}" (claude, cursor)`);
       if (scope !== "user" && scope !== "project") throw new Error(`--scope must be user or project`);
-      const log = setup({ tools, scope, dir: v.dir as string | undefined, from: v.from as string | undefined, sync: syncOpt, schedule: !v["no-schedule"] });
+      const log = setup({ tools, scope, dir: v.dir as string | undefined, from: v.from as string | undefined, sync: syncOpt, schedule: !v["no-schedule"], mcp: !v["no-mcp"] });
       return print(log.map((l) => (l.startsWith("  ") ? l : `✔ ${l}`)).join("\n") + "\nDone. Your AI tools now have memory. Check anytime with: mem status");
     }
     case "status": return print(status());
@@ -92,7 +91,7 @@ async function main(argv: string[]) {
     }
     case "sync": return print(sync().message);
     case "policy": return print(policyText());
-    case "instructions": return print(instructionsText());
+    case "instructions": { const { values: v } = opts(rest, { cli: { type: "boolean" } }); return print(instructionsText(!!v.cli)); }
     case "reindex": return print(reindex());
     case "compact": return print(compact());
     case "mcp": { const { startMcp } = await import("./mcp.js"); return startMcp(); }
@@ -151,40 +150,33 @@ async function main(argv: string[]) {
       const [sub, ...r] = rest;
       const { values: v, positionals } = opts(r, { goal: { type: "string" }, url: { type: "string" }, script: { type: "string" }, runtime: { type: "string" },
         name: { type: "string" }, scope: { type: "string" }, input: { type: "string", multiple: true }, secret: { type: "string", multiple: true },
-        check: { type: "string", multiple: true }, "side-effects": { type: "boolean" }, reason: { type: "string" }, out: { type: "string" } });
+        check: { type: "string", multiple: true }, "side-effects": { type: "boolean" }, reason: { type: "string" }, note: { type: "string" } });
       const dir = v.dir as string | undefined;
       if (sub === "find") {
         if (!v.goal) throw new Error("--goal is required");
         const f = findRecipe(String(v.goal), v.url as string | undefined, dir);
-        return print(f ? { found: true, id: recipeId(f.recipe), version: f.recipe.current_version, goal: f.recipe.goal, match: Math.round(f.score * 100) / 100 } : { found: false });
+        return print(f ? { found: true, ...describe(f.recipe), match: Math.round(f.score * 100) / 100 } : { found: false });
       }
-      if (sub === "run") {
+      if (sub === "get") {
         const rec = getRecipe(positionals[0] ?? "", dir);
         if (!rec) throw new Error(`recipe not found: ${positionals[0]}`);
-        const res = runRecipe(rec, v.url as string | undefined, kv(v.input), v.out as string | undefined);
-        print(res); process.exitCode = res.ok ? 0 : 1; return;
+        return print(describe(rec));
+      }
+      if (sub === "result") {
+        const [id, outcome] = positionals;
+        if (outcome !== "success" && outcome !== "fail") throw new Error("usage: mem recipe result <id> success|fail [--note \"...\"]");
+        return print(recordResult(id, outcome === "success", dir, v.note as string | undefined));
       }
       if (sub === "save") {
         if (!v.goal || !v.script) throw new Error("--goal and --script are required");
-        const inputs: Record<string, InputSpec> = {
-          ...Object.fromEntries(Object.entries(kv(v.input)).map(([k, d]) => [k, { from: "arg", default: d } as InputSpec])),
-          ...Object.fromEntries(Object.entries(kv(v.secret)).map(([k, env]) => [k, { from: "env", env, secret: true } as InputSpec])),
-        };
-        const s = saveRecipe({ goal: String(v.goal), code: fs.readFileSync(String(v.script), "utf8"), runtime: v.runtime as string | undefined, name: v.name as string | undefined,
-          scope: v.scope as string | undefined, url: v.url as string | undefined, inputs, success_check: listOpt(v.check).map(parseCheck),
+        const s = saveRecipe({ goal: String(v.goal), code: fs.readFileSync(String(v.script), "utf8"), ext: path.extname(String(v.script)),
+          runtime: v.runtime as string | undefined, name: v.name as string | undefined, scope: v.scope as string | undefined, url: v.url as string | undefined,
+          inputs: kv(v.input), secrets: kv(v.secret), success_check: listOpt(v.check),
           side_effects: v["side-effects"] ? true : undefined, reason: v.reason as string | undefined, cwd: dir });
-        return print({ id: recipeId(s.recipe), version: s.version, created: s.created });
+        return print({ id: recipeId(s.recipe), version: s.version, created: s.created, script: describe(s.recipe).script });
       }
       if (sub === "list") return print(listRecipes().map((x) => ({ id: recipeId(x), goal: x.goal, version: x.current_version, runtime: x.runtime, ...recipeStats(x) })));
-      throw new Error("usage: mem recipe find|run|save|list");
-    }
-    case "run-task": {
-      const { values: v } = opts(rest, { goal: { type: "string" }, url: { type: "string" }, runtime: { type: "string" }, name: { type: "string" },
-        input: { type: "string", multiple: true }, secret: { type: "string", multiple: true }, check: { type: "string", multiple: true }, "side-effects": { type: "boolean" } });
-      if (!v.goal || !v.url) throw new Error("--goal and --url are required");
-      const res = await runTask({ goal: String(v.goal), url: String(v.url), runtime: v.runtime as string | undefined, name: v.name as string | undefined,
-        inputs: kv(v.input), secrets: kv(v.secret), checks: listOpt(v.check).map(parseCheck), side_effects: v["side-effects"] ? true : undefined, cwd: v.dir as string | undefined });
-      print(res); process.exitCode = res.ok ? 0 : 1; return;
+      throw new Error("usage: mem recipe find|get|save|result|list");
     }
 
     // ---------- team board ----------

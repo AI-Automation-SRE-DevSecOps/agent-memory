@@ -4,23 +4,24 @@ import YAML from "yaml";
 import { loadConfig } from "../core/config.js";
 import { findSecret } from "../core/policy.js";
 import { resolveScope, searchChain } from "../core/scope.js";
-import { eventsSince } from "../core/stats.js";
-import { inHome, jaccard, memHome, nowIso, slug, words } from "../core/paths.js";
+import { eventsSince, recordOutcome } from "../core/stats.js";
+import { jaccard, memHome, nowIso, slug, words } from "../core/paths.js";
 
 /**
- * A recipe = a saved script for a repeated task, replayed without the LLM.
+ * A recipe = a saved, working script for a repeated task, so the next run can replay it without the AI.
+ * This tool only STORES recipes. Running them is the job of your workflow / agent:
+ *   find -> get (script path + how to check success) -> run it yourself -> report the result.
  * Stored at <scope>/recipes/<name>/recipe.yaml with versioned scripts v1.<ext>, v2.<ext> ...
- * Run results go to the usage log (not into recipe.yaml), so the file only changes when a new version is saved.
+ * Results go to the usage log (not into recipe.yaml), so the file only changes when a new version is saved.
  */
-export type Check =
-  | { type: "file_exists"; path: string; contains?: string }
-  | { type: "stdout_contains"; text: string }
-  | { type: "exit_zero" };
-export type InputSpec = { from: "arg" | "env"; env?: string; default?: string; secret?: boolean };
 export interface Version { version: number; script: string; created_at: string; reason: string }
 export interface Recipe {
-  name: string; scope: string; goal: string; url_match: string; runtime: string;
-  inputs: Record<string, InputSpec>; success_check: Check[]; side_effects: boolean;
+  name: string; scope: string; goal: string; url_match: string;
+  runtime: string;                     // label for whoever runs it, e.g. "playwright", "bash"
+  inputs: Record<string, string>;      // input name -> default value
+  secrets: Record<string, string>;     // input name -> ENV variable name (values are never stored)
+  success_check: string[];             // how the runner should verify success, e.g. "file report.csv has rows"
+  side_effects: boolean;               // pays, deletes, submits...: never retry or repair automatically
   current_version: number; versions: Version[];
 }
 
@@ -32,7 +33,7 @@ export function listRecipes(scopes?: string[]): Recipe[] {
   const walk = (dir: string) => {
     if (!fs.existsSync(dir)) return;
     for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-      if (!e.isDirectory() || e.name.startsWith(".") || e.name === "stats" || e.name === "runs") continue;
+      if (!e.isDirectory() || e.name.startsWith(".") || e.name === "stats") continue;
       const p = path.join(dir, e.name);
       if (e.name === "recipes") {
         for (const r of fs.readdirSync(p)) {
@@ -69,45 +70,44 @@ export function findRecipe(goal: string, url: string | undefined, cwd = process.
 export const scriptPath = (r: Recipe, v = r.current_version) =>
   path.join(dirOf(r.scope, r.name), r.versions.find((x) => x.version === v)!.script);
 
-function write(r: Recipe) {
-  fs.mkdirSync(dirOf(r.scope, r.name), { recursive: true });
-  fs.writeFileSync(path.join(dirOf(r.scope, r.name), "recipe.yaml"), YAML.stringify(r));
+/** Everything a runner needs to replay the recipe. */
+export function describe(r: Recipe) {
+  return {
+    id: recipeId(r), goal: r.goal, runtime: r.runtime, version: r.current_version, script: scriptPath(r),
+    inputs: r.inputs, secrets_from_env: r.secrets, success_check: r.success_check, side_effects: r.side_effects,
+    ...recipeStats(r),
+  };
 }
 
 export interface SaveRecipe {
-  goal: string; code: string; runtime?: string; name?: string; scope?: string; url?: string; url_match?: string;
-  inputs?: Record<string, InputSpec>; success_check?: Check[]; side_effects?: boolean; reason?: string; cwd?: string;
+  goal: string; code: string; ext?: string; runtime?: string; name?: string; scope?: string; url?: string; url_match?: string;
+  inputs?: Record<string, string>; secrets?: Record<string, string>; success_check?: string[]; side_effects?: boolean; reason?: string; cwd?: string;
 }
 
 /** New recipe, or a new version of an existing one (old versions are kept). */
 export function saveRecipe(s: SaveRecipe): { recipe: Recipe; version: number; created: boolean } {
-  const cfg = loadConfig().recipes;
-  if (findSecret(s.code)) throw new Error("rejected: script contains a secret; read it from an input with --secret NAME=ENV_VAR instead");
+  if (findSecret(s.code)) throw new Error("rejected: script contains a secret; read it from an env variable and pass --secret NAME=ENV_VAR instead");
   const scope = s.scope ? resolveScope(s.scope, s.cwd) : defaultScope(s.cwd);
   const name = slug(s.name ?? s.goal, 50);
   const existing = listRecipes([scope]).find((r) => r.name === name);
-  const runtime = s.runtime ?? existing?.runtime ?? "playwright";
-  const rt = cfg.runtimes[runtime];
-  if (!rt) throw new Error(`unknown runtime "${runtime}" (configured: ${Object.keys(cfg.runtimes).join(", ")})`);
   const urlMatch = s.url_match ?? (s.url ? "^" + new URL(s.url).origin.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "/" : existing?.url_match ?? ".*");
+  const sideWords = loadConfig().recipes.side_effect_words ?? [];
   const r: Recipe = existing ?? {
-    name, scope, goal: s.goal, url_match: urlMatch, runtime, inputs: s.inputs ?? {},
-    success_check: s.success_check?.length ? s.success_check : [{ type: "exit_zero" }],
-    side_effects: s.side_effects ?? cfg.never_auto_repair.some((w) => words(s.goal).has(w)),
-    current_version: 0, versions: [],
+    name, scope, goal: s.goal, url_match: urlMatch, runtime: s.runtime ?? "playwright",
+    inputs: {}, secrets: {}, success_check: [], side_effects: false, current_version: 0, versions: [],
   };
-  if (existing) {
-    if (s.inputs) r.inputs = { ...r.inputs, ...s.inputs };
-    if (s.success_check?.length) r.success_check = s.success_check;
-    if (s.side_effects !== undefined) r.side_effects = s.side_effects;
-  }
+  if (s.runtime) r.runtime = s.runtime;
+  if (s.inputs) r.inputs = { ...r.inputs, ...s.inputs };
+  if (s.secrets) r.secrets = { ...r.secrets, ...s.secrets };
+  if (s.success_check?.length) r.success_check = s.success_check;
+  r.side_effects = s.side_effects ?? (existing ? r.side_effects : sideWords.some((w) => words(s.goal).has(w)));
   const version = Math.max(0, ...r.versions.map((v) => v.version)) + 1;
-  const script = `v${version}.${rt.ext}`;
+  const script = `v${version}.${(s.ext ?? "txt").replace(/^\./, "")}`;
   fs.mkdirSync(dirOf(scope, name), { recursive: true });
   fs.writeFileSync(path.join(dirOf(scope, name), script), s.code);
   r.versions.push({ version, script, created_at: nowIso(), reason: s.reason ?? (existing ? "new version" : "first version") });
   r.current_version = version;
-  write(r);
+  fs.writeFileSync(path.join(dirOf(scope, name), "recipe.yaml"), YAML.stringify(r));
   return { recipe: r, version, created: !existing };
 }
 
@@ -117,13 +117,19 @@ function defaultScope(cwd?: string) {
   return "global";
 }
 
+/** The runner reports how a replay went; this feeds `mem status` and the recipe's track record. */
+export function recordResult(ref: string, ok: boolean, cwd = process.cwd(), note?: string) {
+  const r = getRecipe(ref, cwd);
+  if (!r) throw new Error(`recipe not found: ${ref}`);
+  recordOutcome(recipeId(r), ok ? "success" : "fail", { v: r.current_version, ...(note ? { note: note.slice(0, 200) } : {}) });
+  return { id: recipeId(r), version: r.current_version, result: ok ? "success" : "fail", ...recipeStats(r) };
+}
+
 /** Run counts per recipe (from the usage log). */
 export function recipeStats(r: Recipe) {
   const id = recipeId(r);
-  const ev = eventsSince("").filter((e) => e.id === id);
+  const ev = eventsSince("").filter((e) => e.id === id && e.outcome !== "used");
   const ok = ev.filter((e) => e.outcome === "success").length, fail = ev.filter((e) => e.outcome === "fail").length;
-  const last = ev.filter((e) => e.outcome !== "used").pop();
+  const last = ev.pop();
   return { runs: ok + fail, ok, fail, last_ok: last ? last.outcome === "success" : null };
 }
-
-export const runsDir = () => inHome("runs");

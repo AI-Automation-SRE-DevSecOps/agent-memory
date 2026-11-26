@@ -41,21 +41,17 @@ dreamer:
     days: 7
     max_messages: 200
 
-# Saved scripts for repeated tasks.
+# Saved scripts for repeated tasks. This tool only stores them; your workflow / agent runs them.
 recipes:
-  runtimes:                 # {pkg} {script} {url} {artifacts} are filled in
-    playwright: { cmd: "node {pkg}/runtimes/playwright-runner.mjs {script}", ext: mjs }
-    bash:       { cmd: "bash {script}", ext: sh }
-    python:     { cmd: "python3 {script}", ext: py }
-  min_match_score: 0.3
-  never_auto_repair: [payment, pay, delete, remove, submit, transfer]
-  step_timeout_ms: 5000
+  min_match_score: 0.3      # how close a goal must be to match a saved recipe (0..1)
+  side_effect_words: [payment, pay, delete, remove, submit, transfer]   # goals with these words are marked side_effects
 
-# LLM used by the dreamer and by `mem run-task` (Claude Code CLI, no API key needed).
+# AI used by the weekly cleanup. Uses your existing login, no API key needed.
 llm:
-  command: claude
-  model: sonnet
-  max_budget_usd: 0.5
+  provider: claude          # claude = Claude Code CLI (`claude`) | cursor = Cursor CLI (`cursor-agent`, run `agent login` once)
+  command: ""               # empty = found automatically by `mem setup`
+  model: ""                 # empty = default (claude: sonnet; cursor: your Cursor default)
+  max_budget_usd: 0.5       # claude only: cost cap per call
 
 # Memory first; the vector DB only for document questions or weak memory matches.
 routing:

@@ -10,8 +10,7 @@
   },
   "files": [
     "dist",
-    "templates",
-    "runtimes"
+    "templates"
   ],
   "engines": {
     "node": ">=20"
@@ -26,9 +25,6 @@
     "better-sqlite3": "11.10.0",
     "yaml": "2.9.1",
     "zod": "4.6.7"
-  },
-  "optionalDependencies": {
-    "playwright": "1.49.1"
   },
   "devDependencies": {
     "@types/better-sqlite3": "9.6.0",
