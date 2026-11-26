@@ -1,0 +1,83 @@
+# agent-memory settings. Every value has a working default; change only what you need.
+
+# Drawers notes live in. "project" = the git repo you work in, "app" = MEM_APP, "team" = MEM_TEAM.
+scopes: [global, project, app, team]
+
+# Kinds of notes and the fields each must have. Add your own types here.
+types:
+  fact:     { required: [summary] }
+  lesson:   { required: [summary], optional: [avoid] }
+  decision: { required: [summary, reason] }
+
+# How much the AI reads per lookup (cheaper = smaller).
+retrieval:
+  l0_budget_tokens: 500     # size of the overview ("table of contents")
+  l1_budget_tokens: 300     # size of one search result list
+  top_k: 5                  # notes returned per search
+
+# How notes rank over time.
+scoring:
+  start_confidence: 0.6     # trust of a brand-new note
+  recency_half_life_days: 30
+  recency_floor: 0.3        # old notes fade, but never to zero
+
+# Usage log housekeeping.
+stats:
+  keep_raw_days: 90               # older log lines are folded into one summary per note
+  old_count_half_life_days: 365   # very old successes slowly count less
+
+# Saving: a new note this similar (0..1) to an existing one is refused as a duplicate.
+dedupe:
+  similarity: 0.5
+
+# Cleanup job. Cron format: minute hour day-of-month month day-of-week.
+dreamer:
+  schedule: "0 3 * * 0"     # every Sunday 03:00
+  auto_apply: false         # false = propose only, you run `mem dream apply`
+  max_delete_percent: 20    # refuse a cleanup that would remove more than this
+  instructions: ""          # optional steering, e.g. "prefer shorter notes"
+  transcripts:
+    claude_code: true       # also read your recent Claude Code chats (only what you typed)
+    days: 7
+    max_messages: 200
+
+# Saved scripts for repeated tasks.
+recipes:
+  runtimes:                 # {pkg} {script} {url} {artifacts} are filled in
+    playwright: { cmd: "node {pkg}/runtimes/playwright-runner.mjs {script}", ext: mjs }
+    bash:       { cmd: "bash {script}", ext: sh }
+    python:     { cmd: "python3 {script}", ext: py }
+  min_match_score: 0.3
+  never_auto_repair: [payment, pay, delete, remove, submit, transfer]
+  step_timeout_ms: 5000
+
+# LLM used by the dreamer and by `mem run-task` (Claude Code CLI, no API key needed).
+llm:
+  command: claude
+  model: sonnet
+  max_budget_usd: 0.5
+
+# Memory first; the vector DB only for document questions or weak memory matches.
+routing:
+  memory_min_coverage: 0.6
+  top_k: 3
+
+# Big-document search, empty = memory only. Example:
+# vector_db:
+#   - provider: elasticsearch
+#     url: https://localhost:9200
+#     index: product-docs
+#     user_env: ES_USER
+#     pass_env: ES_PASS
+#     inference_id: my-e5-endpoint   # optional: ES makes embeddings; without it, text search only
+vector_db: []
+
+policy:
+  file: policy.md           # plain-English rules every agent follows
+  block_patterns: []        # extra regexes that are never stored, e.g. "\\bINV-[0-9]{6}\\b"
+
+# Backup / multi-computer sync of this folder.
+sync:
+  mode: off                 # off | manual | auto
+  remote: ""
+  schedule: "30 3 * * *"    # auto mode: every day 03:30

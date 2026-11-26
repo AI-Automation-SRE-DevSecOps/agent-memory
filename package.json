@@ -1,0 +1,38 @@
+{
+  "name": "agent-memory",
+  "version": "0.1.0",
+  "description": "Portable long-term memory for AI agents: Claude Code, Cursor, CLI workflows and multi-agent teams.",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "mem": "dist/cli.js",
+    "agent-memory": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "templates",
+    "runtimes"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json && chmod +x dist/cli.js",
+    "test": "npm run build && node --test test/",
+    "prepare": "npm run build"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "better-sqlite3": "11.10.0",
+    "yaml": "2.9.1",
+    "zod": "4.6.7"
+  },
+  "optionalDependencies": {
+    "playwright": "1.49.1"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "9.6.0",
+    "@types/node": "20.19.43",
+    "typescript": "5.9.3"
+  }
+}
