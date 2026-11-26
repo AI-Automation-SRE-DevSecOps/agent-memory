@@ -18,7 +18,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json && chmod +x dist/cli.js",
     "test": "npm run build && node --test test/",
-    "prepare": "npm run build"
+    "prepare": "npm run build && node scripts/install-global.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",

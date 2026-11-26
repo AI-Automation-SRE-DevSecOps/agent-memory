@@ -20,8 +20,13 @@ Requirements: macOS or Linux, Node.js 20+, git. For the weekly cleanup, one AI c
 git clone git@github.com:AI-Automation-SRE-DevSecOps/agent-memory.git
 cd agent-memory
 npm install
-npm link                          # puts the `mem` command on your PATH
 ```
+
+That's it, and `mem` now works from any folder. `npm install` builds the tool and installs a **copy** of it globally (in npm's global folder, e.g. `/opt/homebrew/lib/node_modules/agent-memory`). So `mem`, Claude Code, Cursor and the scheduled job keep working even if you move or delete this repo folder.
+
+- Remove the command: `npm uninstall -g agent-memory` (run `mem uninstall` first to disconnect your tools).
+- If npm can't write to its global folder (permissions), fix that ([npm guide](https://docs.npmjs.com/resolving-eacces-permissions-errors-when-installing-packages-globally)), or use `AGENT_MEMORY_NO_GLOBAL=1 npm install` followed by `npm link`. With `npm link`, the repo must stay in place.
+- Without cloning: `npm install -g git+ssh://git@github.com/AI-Automation-SRE-DevSecOps/agent-memory.git`
 
 ## 2. Set up (one command)
 
@@ -169,7 +174,11 @@ Agents then use `memory_ask` / `mem ask "<question>"`. For a self-signed ECK cer
 
 ## 5. Settings
 
-**This repo is the source of truth.** To change anything, edit the file here in `templates/`, then run `mem setup` again with the same options as before (for example `mem setup --tools cursor --scope project --no-mcp --yes`).
+**This repo is the source of truth.** To change anything:
+
+1. edit the file here in `templates/`
+2. `npm install`: updates the installed copy
+3. `mem setup` again with the same options as before (for example `mem setup --tools cursor --scope project --no-mcp --yes`)
 
 | Edit in this repo | `mem setup` copies it to | |
 |---|---|---|
@@ -265,7 +274,8 @@ mem reindex | compact | mcp | cron dream|sync      (maintenance; normally automa
 ## 8. Troubleshooting
 
 - **Agent doesn't use memory**: run `mem status` to check the tool is connected. In Claude Code, `/mcp` should list `agent-memory`. A project `.mcp.json` must be approved once when you open the folder.
-- **Moved this repo folder**: run `mem setup` again, because configs point to the folder's absolute path.
+- **Changed something in `templates/` but nothing happened**: run `npm install` first (it updates the installed copy), then `mem setup`.
+- **`mem: command not found`**: run `npm install` in the repo and check that npm's global bin folder (`npm prefix -g`/bin) is on your PATH.
 - **Cleanup never runs**: `mem status` shows the schedule. Logs are in `~/.agent-memory/.logs/`. The job uses the AI command path saved in `llm.command` (found by `mem setup`). "not logged in" means run `claude login` or `agent login` once.
 - **Sync stopped**: the same note was edited on two computers. Fix it with git in `~/.agent-memory`, then run `mem sync`.
 
