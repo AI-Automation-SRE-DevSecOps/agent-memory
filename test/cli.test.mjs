@@ -564,6 +564,16 @@ test("Claude Code hooks: setup installs them next to the user's own hooks, they 
   const closed = tx("closed.jsonl", [user("deliver it"), tool("mcp__agent-memory__memory_save"), tool("Agent"), tool("Write", { file_path: path.join(runDir, "report.md"), content: "# report" })]);
   const team = hook({ hook_event_name: "Stop", transcript_path: closed });
   assert.match(team.reason, /a team run was closed[\s\S]*global = true in any repo/);
+  // the same run paused at a checkpoint (no report.md yet): no check, even without a "?"
+  fs.mkdirSync(runDir, { recursive: true });
+  const midRun = tx("midrun.jsonl", [user("deliver it"), tool("Agent"), tool("Write", { file_path: path.join(runDir, "backlog.md"), content: "x" }), tool("Edit"),
+    say("## Checkpoint\n\n**Approve this plan to start implementation, or let me know what to change.**")]);
+  assert.equal(hook({ hook_event_name: "Stop", transcript_path: midRun }), null, "a team run without report.md isn't finished");
+  const midRunQuiet = tx("midrun2.jsonl", [user("deliver it"), tool("Agent"), tool("Write", { file_path: path.join(runDir, "status.md"), content: "x" }), tool("Edit"), say("Step 2 done.")]);
+  assert.equal(hook({ hook_event_name: "Stop", transcript_path: midRunQuiet }), null);
+  fs.writeFileSync(path.join(runDir, "report.md"), "# report\n");
+  // a normal session asking for approval without a "?" is a checkpoint too
+  assert.equal(hook({ hook_event_name: "Stop", transcript_path: worked, last_assistant_message: "Plan is ready.\n\nApprove this plan to start, or let me know what to change." }), null);
   const localRun = tx("local.jsonl", [user("deliver it"), tool("mcp__agent-memory__memory_save"), tool("Write", { file_path: path.join(s.repo, ".sdlc-team", "r", "report.md") })]);
   assert.equal(hook({ hook_event_name: "Stop", transcript_path: localRun }), null, "a run kept outside memory is not memory's business");
   // an open session is told only what changed since it last saw memory, and nothing when nothing changed

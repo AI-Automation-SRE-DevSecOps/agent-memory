@@ -33,11 +33,14 @@ const CHECK_TAG = "Memory check (agent-memory)";
  *  work / saved: tool calls after the last real user prompt (whole transcript when not `sinceLastPrompt`);
  *  asked: the memory check already ran in this transcript;
  *  lastText: the agent's last words, to tell "finished" from "paused to ask the user";
- *  teamReport: a team run's report.md (in this memory's teams/ folders) was written, i.e. a team run was closed. */
+ *  teamReport: a team run's report.md (in this memory's teams/ folders) was written, i.e. a team run was closed;
+ *  runs: the team run folders (in this memory) the session worked in. */
 export function scanTranscript(file: string | undefined, sinceLastPrompt: boolean) {
   let work = 0, saved = false, asked = false, lastText = "", teamReport = false;
-  if (!file || !fs.existsSync(file)) return { work, saved, asked, lastText, teamReport };
+  const runs = new Set<string>();
+  if (!file || !fs.existsSync(file)) return { work, saved, asked, lastText, teamReport, runs };
   const home = memHome();
+  const runDir = new RegExp(`${home.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/projects/[^/"\\s]+/teams/[^/"\\s]+`, "g");
   for (const line of fs.readFileSync(file, "utf8").split("\n")) {
     if (!line.trim()) continue;
     if (line.includes(CHECK_TAG)) asked = true;
@@ -56,18 +59,26 @@ export function scanTranscript(file: string | undefined, sinceLastPrompt: boolea
       if (b?.type !== "tool_use") continue;
       const name = String(b.name ?? "");
       const input = JSON.stringify(b.input ?? {});
-      if (input.includes(home) && /\/teams\/[^/"]+\/report\.md/.test(input)) teamReport = true;
+      if (input.includes(home)) {
+        for (const d of input.match(runDir) ?? []) runs.add(d);
+        if (/\/teams\/[^/"]+\/report\.md/.test(input)) teamReport = true;
+      }
       if (/(^|__)(memory_save|recipe_save)$/.test(name) || (name === "Bash" && SAVE_CMD.test(String(b.input?.command ?? "")))) saved = true;
       else if (WORK_TOOLS.has(name)) work++;
     }
   }
-  return { work, saved, asked, lastText, teamReport };
+  return { work, saved, asked, lastText, teamReport, runs };
 }
+
+/** Phrases that hand the turn back to the user for a decision, even without a "?" (e.g. "Approve this plan to start"). */
+const ASKS = /\b(?:approve (?:this|the|it|to)|your approval|please confirm|confirm (?:to|whether|if|that you)|let me know (?:what|which|whether|if (?:you(?:'d| would)? (?:like|want) me|i should|this|the plan))|would you like|do you want|shall i|should i|want me to|waiting for (?:your|you)|your (?:go[- ]ahead|decision|answer|call)\b|reply with|which (?:option|one) )/i;
 
 /** The agent stopped to ask the user something (a checkpoint), so the work isn't finished yet. */
 export function asksUser(text: string): boolean {
   const end = text.replace(/[\s*_`>)\]]+$/g, "");
-  return end.endsWith("?");
+  if (end.endsWith("?")) return true;
+  const paras = end.split(/\n\s*\n/);
+  return ASKS.test(paras[paras.length - 1] ?? "");
 }
 
 /** The one rule for where a note goes, given to every session and sub-agent. Whoever saves decides, from what the note says. */
@@ -205,8 +216,10 @@ export function handleHook(input: HookInput): object | null {
     const subagent = event === "SubagentStop";
     // sub-agents report to a lead, which saves the team's lessons at the end; checking each one only adds interruptions
     if (subagent && !cfg.save_check_subagents) return null;
-    const { work, saved, asked, lastText, teamReport } = scanTranscript(subagent ? input.agent_transcript_path : input.transcript_path, !subagent);
+    const { work, saved, asked, lastText, teamReport, runs } = scanTranscript(subagent ? input.agent_transcript_path : input.transcript_path, !subagent);
     if (asked) return null; // at most once per session
+    // A team run the session works on that has no report.md yet isn't finished (e.g. paused at a checkpoint): ask at its end.
+    if ([...runs].some((d) => fs.existsSync(d) && !fs.existsSync(path.join(d, "report.md")))) return null;
     // A closed team run is asked about even if something was saved during it: its report holds the run's lessons.
     if (!teamReport && (saved || work < cfg.min_work_calls)) return null;
     const last = typeof input.last_assistant_message === "string" ? input.last_assistant_message : lastText;

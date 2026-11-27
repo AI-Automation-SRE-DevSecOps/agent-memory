@@ -64,7 +64,7 @@ Your existing files are never overwritten. The tool adds one marked block (`<!--
 | A session is about to finish real work (edits, commands or sub-agents) without having saved anything | It is asked once: "save any lasting rule, fact, lesson or decision now, or finish if there is nothing" |
 | A team run is closed (its `report.md` written in memory's team-run folder) | The lead is asked once to save the run's lasting lessons and decisions that aren't saved yet, global or project for each |
 
-The save check runs at most once per session. It is skipped when the AI is only pausing to ask you something (its last message ends with a question), and for sub-agents, because the lead saves the team's lessons when the work ends (set `save_check_subagents: true` to check them too). The hooks never break a session if something goes wrong. Your own hooks in the same file are kept, and `mem uninstall` removes only ours. Turn them off in `templates/memory.config.yaml` (`hooks:`), then run `mem setup` again.
+The save check runs at most once per session. It is skipped while a team run the session works on has no `report.md` yet (it is paused at a checkpoint or still going; the check comes at its end), and when the AI is only pausing to ask you something (its last message ends with a question, or asks you to approve, confirm or choose), and for sub-agents, because the lead saves the team's lessons when the work ends (set `save_check_subagents: true` to check them too). The hooks never break a session if something goes wrong. Your own hooks in the same file are kept, and `mem uninstall` removes only ours. Turn them off in `templates/memory.config.yaml` (`hooks:`), then run `mem setup` again.
 
 Flags override the config for one run:
 
