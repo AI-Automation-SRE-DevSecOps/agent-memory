@@ -34,7 +34,7 @@ const serverCmd = () => ({ command: nodePath(), args: [path.join(PKG_DIR, "dist"
 
 // ---------- Claude Code hooks: run by Claude Code itself, so memory is used even when the AI forgets the rules ----------
 const HOOK_TAG = "# agent-memory";
-const HOOK_EVENTS: [string, string | undefined][] = [["SessionStart", "startup|clear|compact"], ["SubagentStart", undefined], ["UserPromptSubmit", undefined], ["Stop", undefined], ["SubagentStop", undefined]];
+const HOOK_EVENTS: [string, string | undefined][] = [["SessionStart", "startup|clear|compact"], ["SubagentStart", undefined], ["UserPromptSubmit", undefined], ["PreToolUse", "mcp__agent-memory__.*|Bash"], ["Stop", undefined], ["SubagentStop", undefined]];
 const q = (s: string) => `"${s.replace(/(["\\$`])/g, "\\$1")}"`;
 const hookCmd = () => {
   const home = customHome();

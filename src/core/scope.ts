@@ -118,9 +118,10 @@ export function startQuestion(cwd: string, existing: string[]): string {
     "3. None: global memory only",
   ];
   return `This folder (${dir}) has no git and no project file, so it has no project memory yet. ` +
-    "Before any other work, ask the user which project memory to use here:\n" + options.join("\n") +
-    "\nThen record the answer once: `mem project use <name>` (new or existing) or `mem project use --none` " +
-    "(MCP: memory_project_use). It is remembered for this folder, so the user is not asked again.";
+    "Before any other work, ask the user (AskUserQuestion) which project memory to use here; don't choose for them:\n" + options.join("\n") +
+    "\nThen record their answer once: `mem project use <name>` (new or existing) or `mem project use --none` " +
+    "(MCP: memory_project_use). It is remembered for this folder, so the user is not asked again. " +
+    "Until the user has answered, memory refuses every other call.";
 }
 
 /** Project id for a folder, or null. */

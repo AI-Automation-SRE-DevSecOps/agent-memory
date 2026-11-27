@@ -9,7 +9,10 @@ import { DAY_MS, inHome, memHome } from "./core/paths.js";
 /**
  * Claude Code hooks: Claude Code runs these itself, so memory use doesn't depend on the AI remembering a rule.
  *   SessionStart / SubagentStart -> put the memory index into the agent's context (reading is guaranteed)
- *   UserPromptSubmit             -> only changes that matter to what the session was shown (0 tokens otherwise)
+ *   UserPromptSubmit             -> only changes that matter to what the session was shown (0 tokens otherwise);
+ *                                   in a folder with no project memory yet: the question for the user, next to each message
+ *   PreToolUse (memory calls)    -> in a folder with no project memory yet: refuse memory calls until the user has chosen,
+ *                                   and let only the user's answer choose (the AI can't pick a project by itself)
  *   Stop                         -> once per session, when real work is finished with no save, or a team run was closed,
  *                                   ask the agent to save what it learned
  *                                   (not when it only paused to ask the user; sub-agents only if save_check_subagents)
@@ -17,6 +20,7 @@ import { DAY_MS, inHome, memHome } from "./core/paths.js";
  */
 export interface HookInput {
   hook_event_name?: string; cwd?: string; transcript_path?: string; agent_transcript_path?: string;
+  tool_name?: string; tool_input?: Record<string, unknown>;
   stop_hook_active?: boolean; agent_type?: string; last_assistant_message?: string; session_id?: string;
 }
 
@@ -173,6 +177,9 @@ export function handleHook(input: HookInput): object | null {
   }
 
   if (event === "UserPromptSubmit") {
+    // Not answered yet which project memory this folder uses: put the question right next to the user's message.
+    if (startProject(cwd) === "ask")
+      return { hookSpecificOutput: { hookEventName: event, additionalContext: `Long-term memory (agent-memory): before you act on this message, ${startQuestion(cwd, projectIds())}` } };
     if (!cfg.updates_on_prompt || !input.session_id) return null;
     const seen = seenBy(input.session_id);
     if (!seen) { markSeen(input.session_id, { at: Date.now(), shown: [], minRank: Infinity, chain: searchChain(cwd) }); return null; } // a session we didn't start: start now
@@ -186,6 +193,11 @@ export function handleHook(input: HookInput): object | null {
     const { text, shown } = updates(cwd, seen);
     markSeen(input.session_id, { at: Date.now(), shown, minRank: seen.minRank, chain }); // after reading: what the index noticed meanwhile is told
     return text ? { hookSpecificOutput: { hookEventName: event, additionalContext: text } } : null; // nothing that matters changed: 0 tokens
+  }
+
+  if (event === "PreToolUse") {
+    const reason = projectGate(input, cwd);
+    return reason ? { hookSpecificOutput: { hookEventName: event, permissionDecision: "deny", permissionDecisionReason: reason } } : null;
   }
 
   if (event === "Stop" || event === "SubagentStop") {
@@ -202,6 +214,71 @@ export function handleHook(input: HookInput): object | null {
     return { decision: "block", reason: SAVE_REASON(subagent, teamReport) };
   }
   return null;
+}
+
+// ---------- the project question: enforced, not only asked ----------
+/** Memory calls that need no project and change nothing: allowed before the user has chosen. */
+const FREE_OPS = new Set(["projects", "project", "policy", "instructions", "help", "status"]);
+
+/** Which memory operation a tool call is, or null if it isn't one. "project use" = choosing the project. */
+export function memoryOp(tool: string, toolInput: Record<string, unknown> = {}): { op: string; choice?: string } | null {
+  const mcp = /^mcp__agent-memory__(\w+)$/.exec(tool);
+  if (mcp) {
+    if (mcp[1] === "memory_project_use") return { op: "project use", choice: String(toolInput.name ?? "none") };
+    return { op: mcp[1].replace(/^memory_/, "") === "projects" ? "projects" : mcp[1] };
+  }
+  if (tool !== "Bash") return null;
+  const m = /(?:^|[;&|(\s])mem\s+([a-z]+)(?:\s+([a-z-]+))?(?:\s+([^\s;&|]+))?/.exec(String(toolInput.command ?? ""));
+  if (!m) return null;
+  if (m[1] === "project" && m[2] === "use") return { op: "project use", choice: m[3] === "--none" || !m[3] ? "none" : m[3] };
+  return { op: m[1] };
+}
+
+/** Did the user just answer a question (AskUserQuestion, or a reply to a message ending in "?"), or name the choice themselves? */
+export function userChose(file: string | undefined, choice: string): boolean {
+  if (!file || !fs.existsSync(file)) return false;
+  let asked = false, answered = false, lastPrompt = "";
+  const askIds = new Set<string>();
+  for (const line of fs.readFileSync(file, "utf8").split("\n")) {
+    let m: any;
+    try { m = JSON.parse(line); } catch { continue; }
+    const content = m.message?.content;
+    if (m.type === "assistant" && Array.isArray(content)) {
+      for (const b of content) {
+        if (b?.type === "tool_use" && String(b.name) === "AskUserQuestion") askIds.add(String(b.id));
+        if (b?.type === "text" && String(b.text ?? "").trim()) asked = asksUser(String(b.text));
+      }
+    } else if (m.type === "user") {
+      const results = Array.isArray(content) ? content.filter((b: any) => b?.type === "tool_result") : [];
+      if (results.length) {
+        if (results.some((r: any) => askIds.has(String(r.tool_use_id)) && !r.is_error)) answered = true; // the user answered the question tool
+        continue;
+      }
+      if (m.isMeta) continue;
+      const text = typeof content === "string" ? content : Array.isArray(content) ? content.map((b: any) => b?.text ?? "").join(" ") : "";
+      lastPrompt = text;
+      answered = asked; // the user's latest message is a reply to a question
+      asked = false;
+    }
+  }
+  const named = choice !== "none" ? lastPrompt.toLowerCase().includes(choice.toLowerCase()) : /global only|no project|--none/i.test(lastPrompt);
+  return answered || named;
+}
+
+/** Why a memory call is refused right now, or null to let it run. */
+export function projectGate(input: HookInput, cwd: string): string | null {
+  const call = memoryOp(input.tool_name ?? "", input.tool_input ?? {});
+  if (!call) return null;
+  let start: ReturnType<typeof startProject>;
+  try { start = startProject(cwd); } catch { return null; }
+  if (call.op === "project use") {
+    if (start !== "ask") return null; // already decided (or a project folder): changing it is the user's call, made on purpose
+    if (userChose(input.transcript_path ?? input.agent_transcript_path, call.choice ?? "none")) return null;
+    return "Refused by agent-memory: only the user chooses which project memory this folder uses. " +
+      "Ask them first (AskUserQuestion) with these choices, then record their answer:\n" + startQuestion(cwd, projectIds());
+  }
+  if (start !== "ask" || FREE_OPS.has(call.op)) return null;
+  return "Refused by agent-memory: this folder has no project memory yet, so memory can't be used until the user chooses one. " + startQuestion(cwd, projectIds());
 }
 
 /** Project ids memory already has (offered when the user is asked which project a folder belongs to). */

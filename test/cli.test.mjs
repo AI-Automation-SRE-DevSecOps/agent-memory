@@ -313,8 +313,31 @@ test("the folder a session starts in: git or a project file makes it a project, 
   assert.match(asked, /no project memory yet[\s\S]*ask the user[\s\S]*New memory for this folder \(name "test"[\s\S]*"you-demo-app"[\s\S]*global memory only[\s\S]*mem project use/);
   assert.doesNotMatch(asked, /Fridays/);
   assert.match(hook({ hook_event_name: "SubagentStart", cwd: app }), /No project memory is chosen[\s\S]*save only global/);
+  // enforced, not only asked: the question sits next to each message, memory calls are refused, and the AI can't choose by itself
+  const raw = (input) => { const r = spawnSync(process.execPath, [CLI, "hook"], { cwd: input.cwd, env: s.env, input: JSON.stringify(input), encoding: "utf8" }); return r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput : null; };
+  assert.match(hook({ hook_event_name: "UserPromptSubmit", session_id: "a", cwd: app }), /before you act on this message[\s\S]*AskUserQuestion/);
+  const pre = (tool_name, tool_input, transcript_path) => raw({ hook_event_name: "PreToolUse", cwd: app, tool_name, tool_input, transcript_path });
+  assert.equal(pre("mcp__agent-memory__team_path", { run: "r1" }).permissionDecision, "deny");
+  assert.match(pre("Bash", { command: 'mem save --scope project "x"' }).permissionDecisionReason, /no project memory yet/);
+  assert.equal(pre("mcp__agent-memory__memory_projects", {}), null, "listing projects is allowed");
+  assert.equal(pre("Bash", { command: "ls -la" }), null, "other commands are not memory's business");
+  const tx = (name, lines) => { const f = path.join(s.root, name); fs.writeFileSync(f, lines.map((l) => JSON.stringify(l)).join("\n")); return f; };
+  const user = (content) => ({ type: "user", message: { role: "user", content } });
+  const ai = (content) => ({ type: "assistant", message: { role: "assistant", content } });
+  const self = tx("self.jsonl", [user("/sdlc-team:deliver build it"), ai([{ type: "text", text: "Setting up the run." }])]);
+  const picked = pre("mcp__agent-memory__memory_project_use", { name: "you-demo-app" }, self);
+  assert.equal(picked.permissionDecision, "deny", "the AI picking by itself is refused");
+  assert.match(picked.permissionDecisionReason, /only the user chooses/);
+  const viaTool = tx("asked.jsonl", [user("build it"), ai([{ type: "tool_use", id: "q1", name: "AskUserQuestion", input: {} }]),
+    user([{ type: "tool_result", tool_use_id: "q1", content: "User answered: New memory, name hello-app" }])]);
+  assert.equal(pre("mcp__agent-memory__memory_project_use", { name: "hello-app" }, viaTool), null, "answer through the question tool");
+  const viaText = tx("text.jsonl", [user("build it"), ai([{ type: "text", text: "Which project memory should I use here?" }]), user("a new one")]);
+  assert.equal(pre("Bash", { command: "mem project use hello-app" }, viaText), null, "reply to a question in chat");
+  const named = tx("named.jsonl", [user("use project memory hello-app for this folder, then build it")]);
+  assert.equal(pre("mcp__agent-memory__memory_project_use", { name: "hello-app" }, named), null, "the user named it themselves");
   // the user chooses a new one: remembered for the folder and its sub-folders, no question next time
   assert.match(s.run(["project", "use", "hello-app"], { cwd: app }).out, /"hello-app"/);
+  assert.equal(pre("mcp__agent-memory__team_path", { run: "r1" }), null, "chosen: memory works");
   const told = hook({ hook_event_name: "UserPromptSubmit", session_id: "a", cwd: app });
   assert.match(told, /project memory for this folder is now global \+ projects\/hello-app/, "the open session learns the choice");
   assert.doesNotMatch(hook({ hook_event_name: "SessionStart", session_id: "b", cwd: app }), /ask the user/);
@@ -488,7 +511,7 @@ test("Claude Code hooks: setup installs them next to the user's own hooks, they 
   s.run(["setup", "--tools", "claude", "--scope", "project", "--no-mcp", "--no-schedule", "--yes"]);
   s.run(["setup", "--tools", "claude", "--scope", "project", "--no-mcp", "--no-schedule", "--yes"]); // re-run: no duplicates
   const j = JSON.parse(fs.readFileSync(settings, "utf8"));
-  for (const ev of ["SessionStart", "SubagentStart", "UserPromptSubmit", "Stop", "SubagentStop"])
+  for (const ev of ["SessionStart", "SubagentStart", "UserPromptSubmit", "PreToolUse", "Stop", "SubagentStop"])
     assert.equal(j.hooks[ev].flatMap((g) => g.hooks).filter((h) => h.command.endsWith("# agent-memory")).length, 1, ev);
   assert.ok(j.hooks.Stop.some((g) => g.hooks.some((h) => h.command === "echo mine")));
   assert.deepEqual(j.permissions, mine.permissions);
