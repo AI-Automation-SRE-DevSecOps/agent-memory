@@ -351,6 +351,12 @@ test("the folder a session starts in: git or a project file makes it a project, 
   s.run(["project", "use", "--none"], { cwd: two });
   assert.match(s.run(["save", "--scope", "project", "--summary", "x y z"], { cwd: two, allowFail: true }).err, /no project memory/);
   assert.doesNotMatch(hook({ hook_event_name: "SessionStart", session_id: "d", cwd: two }), /ask the user/, "global only was the answer: not asked again");
+  // a choice made for home (or a home-level folder) covers only that folder, not everything under it
+  s.run(["project", "use", "home-stuff"], { cwd: s.home });
+  assert.match(s.run(["project"], { cwd: s.home }).out, /"home-stuff"/);
+  const under = path.join(s.home, "notes-dir"); fs.mkdirSync(under);
+  assert.match(hook({ hook_event_name: "SessionStart", session_id: "h", cwd: under }), /ask the user/, "a folder under home is still asked");
+  assert.match(s.run(["project"], { cwd: under }).out, /no project/);
   // a sub-folder with its own project file inside a repo is its own project
   const py = path.join(s.repo, "svc"); fs.mkdirSync(py); fs.writeFileSync(path.join(py, "pyproject.toml"), '[project]\nname = "hello-world-python"\n');
   assert.match(s.run(["project"], { cwd: py }).out, /project "hello-world-python" \(found from git \/ project file/);
@@ -392,6 +398,9 @@ test("global vs project: no-project saves are refused, global saves with project
   assert.match(bad.err, /refused: looks specific to one project \("payments-api"\)/);
   assert.match(s.run(["save", "--scope", "global", "--summary", "Canary in namespace prod-a at 5%"], { allowFail: true }).err, /"prod-a"/);
   assert.match(s.run(["save", "--scope", "global", "--summary", "Logs are in /Users/me/work/logs"], { allowFail: true }).err, /\/Users\/me\/work\/logs/);
+  // local addresses are the same everywhere: not project-specific; real ones are
+  assert.match(s.run(["save", "--scope", "global", "--summary", "Dev servers: bind 127.0.0.1, not 0.0.0.0, unless they must be reachable"]).out, /created/);
+  assert.match(s.run(["save", "--scope", "global", "--summary", "The DB is at 10.2.3.4"], { allowFail: true }).err, /"10\.2\.3\.4"/);
   s.json(["save", "--scope", "global", "--summary", "Canary onboarding: 5% traffic, watch errors 30 min, then promote; rollback = scale canary to 0"]);
   s.json(["save", "--scope", "project", "--summary", "Canary here: service payments-api in namespace prod-a"]);
   assert.match(s.run(["save", "--scope", "global", "--summary", "Docs examples may use namespace prod-a", "--force"]).out, /created/, "force keeps it");
@@ -495,6 +504,9 @@ test("mem save accepts the forms agents guess, and a wrong one shows the usage",
   assert.match(note(c), /Default 3000 when unset/);
   // help and errors show how to call it
   assert.match(s.run(["save", "--help"]).out, /usage: mem save --scope global\|project --summary/);
+  // the scope as the first word, or --drawer: accepted on the first try
+  assert.match(JSON.parse(s.run(["save", "global", "Python's http.server returns 501 for methods without a do_ handler"]).out).id, /^global\//);
+  assert.match(JSON.parse(s.run(["save", "--drawer", "project", "--summary", "Unknown methods return 404 here"]).out).id, /^projects\/you-demo-app\//);
   // no drawer chosen: refused with how to choose (whoever saves decides, from what the note says)
   assert.match(s.run(["save", "--summary", "Port comes from PORT env"], { allowFail: true }).err, /choose where this note belongs[\s\S]*true in any repo/);
   const bad = s.run(["save", "--frobnicate", "x"], { allowFail: true });
@@ -563,7 +575,7 @@ test("Claude Code hooks: setup installs them next to the user's own hooks, they 
   const runDir = path.join(s.mem, "projects", "you-demo-app", "teams", "story-x");
   const closed = tx("closed.jsonl", [user("deliver it"), tool("mcp__agent-memory__memory_save"), tool("Agent"), tool("Write", { file_path: path.join(runDir, "report.md"), content: "# report" })]);
   const team = hook({ hook_event_name: "Stop", transcript_path: closed });
-  assert.match(team.reason, /a team run was closed[\s\S]*global = true in any repo/);
+  assert.match(team.reason, /a team run was closed[\s\S]*rules and constraints the user gave[\s\S]*as project notes[\s\S]*decisions about this project[\s\S]*as global notes[\s\S]*global = true in any repo/);
   // the same run paused at a checkpoint (no report.md yet): no check, even without a "?"
   fs.mkdirSync(runDir, { recursive: true });
   const midRun = tx("midrun.jsonl", [user("deliver it"), tool("Agent"), tool("Write", { file_path: path.join(runDir, "backlog.md"), content: "x" }), tool("Edit"),

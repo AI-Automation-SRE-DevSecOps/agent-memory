@@ -88,9 +88,12 @@ export const SCOPE_RULE =
 
 const SAVE_REASON = (subagent: boolean, team: boolean) =>
   (team
-    ? `${CHECK_TAG}: a team run was closed. Save its lasting lessons and decisions that aren't saved yet (one note each, not run status such as "approved" or "done"). `
-    : `${CHECK_TAG}, before you finish: if this work taught you something lasting that isn't saved yet `) +
-  "(a rule, constraint or preference the user stated, a project fact that isn't in the code, a lesson from a failure, or a decision with its reason), " +
+    ? `${CHECK_TAG}: a team run was closed. Save what isn't saved yet, one note each (not run status such as "approved" or "done"): ` +
+      "the rules and constraints the user gave for this work (e.g. \"standard library only\", \"port from PORT, default 8000\") as project notes, even if the code already follows them; " +
+      "the team's decisions about this project, with their reason, as project notes; " +
+      "lessons about libraries, tools or practice that hold in any repo as global notes. Check memory first, so nothing is saved twice. "
+    : `${CHECK_TAG}, before you finish: if this work taught you something lasting that isn't saved yet ` +
+      "(a rule, constraint or preference the user stated, a project fact that isn't in the code, a lesson from a failure, or a decision with its reason), ") +
   "save it now with memory_save or `mem save --scope global|project --summary \"...\" --body \"...\"` (pass project_dir / --dir with the project folder if you worked outside the current folder). " +
   SCOPE_RULE + " " +
   "Use only agent-memory for this: writing memory or notes files yourself (for example a MEMORY.md or memory/ folder) doesn't count, and if you already did that, save the same items with `mem save` too. " +

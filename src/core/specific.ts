@@ -54,7 +54,8 @@ export function repoNames(cwd: string): Set<string> {
 export function projectMarkers(text: string, cwd = process.cwd(), withRepoNames = true): string[] {
   const found = new Set<string>();
   for (const m of text.matchAll(/(?:^|[\s"'`(])((?:\/Users|\/home|\/opt|\/var|\/srv|~)\/[^\s"'`)]+|[A-Za-z]:\\[^\s"'`)]+)/g)) found.add(m[1]);
-  for (const m of text.matchAll(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g)) found.add(m[0]);
+  for (const m of text.matchAll(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g))
+    if (!/^(127\.\d+\.\d+\.\d+|0\.0\.0\.0|255\.255\.255\.\d+)$/.test(m[0])) found.add(m[0]); // loopback / any-address: the same everywhere
   for (const m of text.matchAll(/(?:\bnamespace[:=\s]+|\s-n\s+|--namespace[=\s]+)["'`]?([a-z0-9][\w-]{2,})/gi))
     if (!COMMON.has(m[1].toLowerCase()) && !/^(x|name|ns|the|your|its|each|per)$/i.test(m[1])) found.add(m[1]);
   const lower = text.toLowerCase();

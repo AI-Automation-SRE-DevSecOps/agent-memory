@@ -62,7 +62,7 @@ Your existing files are never overwritten. The tool adds one marked block (`<!--
 | A folder has no project memory yet (no git, no project file, not chosen) | Enforced, not only asked: the question is added next to each of your messages, every memory call is refused until you answer, and choosing the project is refused unless it comes from your answer (to the AI's question, or you named it yourself). The AI can't pick one for you |
 | You send a message in an open session | Only changes that matter to what the session was shown: notes in its overview that were edited, deleted or reported wrong, and new notes that score high enough to be in it. Other changes are left out (a search always reads the current notes). Usually nothing is added, 0 tokens; it can never be more than the overview itself |
 | A session is about to finish real work (edits, commands or sub-agents) without having saved anything | It is asked once: "save any lasting rule, fact, lesson or decision now, or finish if there is nothing" |
-| A team run is closed (its `report.md` written in memory's team-run folder) | The lead is asked once to save the run's lasting lessons and decisions that aren't saved yet, global or project for each |
+| A team run is closed (its `report.md` written in memory's team-run folder) | The lead is asked once to save what isn't saved yet: the rules you gave and the team's decisions as project notes, lessons about libraries and tools as global notes |
 
 The save check runs at most once per session. It is skipped while a team run the session works on has no `report.md` yet (it is paused at a checkpoint or still going; the check comes at its end), and when the AI is only pausing to ask you something (its last message ends with a question, or asks you to approve, confirm or choose), and for sub-agents, because the lead saves the team's lessons when the work ends (set `save_check_subagents: true` to check them too). The hooks never break a session if something goes wrong. Your own hooks in the same file are kept, and `mem uninstall` removes only ours. Turn them off in `templates/memory.config.yaml` (`hooks:`), then run `mem setup` again.
 
@@ -166,13 +166,13 @@ Sub-agents defined with their own `tools:` list must include the memory tools (`
 ### Global or project, and other projects
 Only two drawers: `global` (true in any repo) and `project` (the project you work in).
 - **Every save picks one; there is no default.** The AI decides from what the note says: *"Python's BaseHTTPRequestHandler turns // into / in self.path"* → global; *"this app reads its port from PORT, default 8000"* → project. A save without a scope is refused with that rule. Every session and sub-agent gets the rule at start.
-- **Teach once, use everywhere:** the general part goes to global, the project's names and values to the project. `mem save --scope global` **refuses** text that names this project's things (names from its config files, namespaces, folder paths, IPs) and says how to split it; `--force` saves it anyway.
+- **Teach once, use everywhere:** the general part goes to global, the project's names and values to the project. `mem save --scope global` **refuses** text that names this project's things (names from its config files, namespaces, folder paths, IPs other than local ones like `127.0.0.1`) and says how to split it; `--force` saves it anyway.
 - **Another project as a reference:** `mem projects` lists them; `mem recall "canary" --scope projects/<id>` looks at one.
 - **Nothing found here:** `mem recall` then shows matches from other projects, labeled, so the agent uses the idea and not their names.
 - **How the project is found** (nothing to set up):
   1. `MEM_PROJECT`, if set
   2. **the folder you start in**, if it has git or a project file itself: `.git`, `package.json`, `pyproject.toml`, `requirements.txt`, `setup.py`, `go.mod`, `Cargo.toml`, `pom.xml`, `build.gradle`, `Gemfile`, `composer.json`, `Dockerfile`, `Makefile`, `Chart.yaml`, `CLAUDE.md`, `AGENTS.md`, … Named by the git remote (`github.com/you/payments` → `projects/you-payments`), else `package.json` / `pyproject.toml`, else the folder name. A sub-folder of a repo with its own project file is its own project. Your home folder and home-level folders (`Desktop`, `Downloads`, `workspace`, …) never count
-  3. **a folder with neither** (for example an empty folder where an app is about to be made): the AI must ask you once, before other work (in Claude Code a hook refuses memory calls until you answer, and refuses a choice you didn't make): a new project memory for this folder, an existing one (the repo above is offered), or global only. The answer is kept for that folder and its sub-folders (`folders.json`, on this computer only): `mem project use <name>` / `mem project use --none`; `mem project` shows what a folder uses and why
+  3. **a folder with neither** (for example an empty folder where an app is about to be made): the AI must ask you once, before other work (in Claude Code a hook refuses memory calls until you answer, and refuses a choice you didn't make): a new project memory for this folder, an existing one (the repo above is offered), or global only. The answer is kept for that folder and its sub-folders (`folders.json`, on this computer only; an answer for your home folder or a home-level folder such as `~/workspace` covers only that folder): `mem project use <name>` / `mem project use --none`; `mem project` shows what a folder uses and why
   4. commands run from a sub-folder use the nearest folder above that is a project or was chosen
 - **Weekly cleanup** also proposes moving general project notes to global, and blocks global notes that name a project.
 
@@ -286,6 +286,7 @@ mem index                                   overview for this folder
 mem recall "<query>" [--scope s] [--type t] [--k n] [--json]
 mem open <id>
 mem save --scope global|project --summary ".." [--body ..] [--type ..] [--name ..] [--tags a,b] [--field k=v] [--force]
+                                            (also: mem save global|project "summary" ["details"])
 mem projects                                the projects memory knows (use --scope projects/<id> to look at one)
 mem project [use <name>|--none]             which project memory this folder uses / choose it for a folder without git or a project file
 mem feedback <id> success|fail

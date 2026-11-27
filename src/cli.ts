@@ -51,7 +51,7 @@ const kv = (v: unknown) => Object.fromEntries(listOpt(v).map((s) => { const i = 
 const print = (x: unknown) => console.log(typeof x === "string" ? x : JSON.stringify(x, null, 2));
 
 const SAVE_USAGE = `usage: mem save --scope global|project --summary "one line" [--body "details"] [--type fact|lesson|decision] [--name short-name] [--dir <project folder>]
-  (also accepted: mem save --scope global|project "one line" ["details"])
+  (also accepted: mem save global|project "one line" ["details"])
   ${SCOPE_NEEDED}`;
 
 /** Accept the forms agents commonly guess, so a save works on the first try:
@@ -62,7 +62,9 @@ function saveArgs(v: Record<string, any>, positionals: string[]): Record<string,
   out.summary ??= v.title;
   out.body ??= v.text ?? v.content ?? v.value ?? v.note;
   out.type ??= v.kind;
+  out.scope ??= v.drawer;
   const pos = positionals.map((p) => p.trim()).filter(Boolean);
+  if (!out.scope && /^(global|project)$/.test(pos[0] ?? "")) out.scope = pos.shift(); // mem save global "text"
   if (!out.name && pos.length > 1 && !/\s/.test(pos[0])) out.name = pos.shift()!.split("/").pop();
   const text = pos.join("\n\n");
   if (!text) return out;
@@ -170,7 +172,7 @@ async function main(argv: string[]) {
         parsed = opts(rest, { summary: { type: "string" }, body: { type: "string" }, name: { type: "string" }, type: { type: "string" },
           scope: { type: "string" }, tags: { type: "string" }, field: { type: "string", multiple: true }, force: { type: "boolean" }, expires: { type: "string" },
           // names agents often guess
-          title: { type: "string" }, text: { type: "string" }, content: { type: "string" }, value: { type: "string" }, note: { type: "string" }, kind: { type: "string" } });
+          title: { type: "string" }, text: { type: "string" }, content: { type: "string" }, value: { type: "string" }, note: { type: "string" }, kind: { type: "string" }, drawer: { type: "string" } });
       } catch (e) { throw new Error(`${(e as Error).message}\n${SAVE_USAGE}`); }
       const v = saveArgs(parsed.values, parsed.positionals);
       if (!v.summary) throw new Error(`nothing to save\n${SAVE_USAGE}`);

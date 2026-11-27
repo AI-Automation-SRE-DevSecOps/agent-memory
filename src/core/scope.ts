@@ -81,8 +81,10 @@ export function findProject(cwd = process.cwd()): Found | null {
   const picks = chosen();
   const home = real(os.homedir());
   let dir = real(cwd);
+  const start = dir;
   for (;;) {
-    if (dir in picks) return { id: picks[dir] || null, root: dir, how: "chosen" };
+    // A choice covers its sub-folders, except one made for home or a home-level folder (~/workspace, ~/Desktop ...): that covers only itself.
+    if (dir in picks && (dir === start || !neverProject(dir))) return { id: picks[dir] || null, root: dir, how: "chosen" };
     if (dir === home) return null; // never look above home
     if (isProjectFolder(dir)) return { id: idOf(dir), root: dir, how: "folder" };
     const up = path.dirname(dir);
@@ -101,7 +103,7 @@ export function startProject(cwd: string): Found | null | "ask" {
   const picks = chosen();
   if (dir in picks) return { id: picks[dir] || null, root: dir, how: "chosen" };
   if (isProjectFolder(dir)) return { id: idOf(dir), root: dir, how: "folder" };
-  // A parent the user already chose for (e.g. "global only" for a whole folder tree) also counts.
+  // A parent the user already chose for (e.g. "global only" for a whole folder tree) also counts; home-level choices don't (see findProject).
   const f = findProject(cwd);
   if (f?.how === "chosen") return f;
   return "ask";
