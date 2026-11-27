@@ -15,6 +15,7 @@ import { status } from "./setup/status.js";
 import { sync } from "./setup/sync.js";
 import { loadConfig } from "./core/config.js";
 import { inHome } from "./core/paths.js";
+import { chooseProject, findProject, SCOPE_NEEDED } from "./core/scope.js";
 
 const HELP = `mem: portable long-term memory for AI agents
 
@@ -31,15 +32,16 @@ Used by agents and workflows:
   mem index                      overview of memory for this folder
   mem recall "<query>"           search (summaries only)
   mem open <id>                  full note
-  mem save --summary "..." [--body ..] [--type fact|lesson|decision] [--scope global|project] [--name ..] [--tags a,b] [--field k=v]
-                                 (also: mem save "summary" ["details"])
+  mem save --scope global|project --summary "..." [--body ..] [--type fact|lesson|decision] [--name ..] [--tags a,b] [--field k=v]
+                                 (also: mem save --scope .. "summary" ["details"]); global = true in any repo, project = only this one
   mem feedback <id> success|fail
   mem forget <id>
   mem ask "<question>"           memory first, then documents (vector DB)
   mem recipe find|get|save|result|list   saved scripts for repeated tasks (stored here, run by you)
-  mem board path --run <id>      the run folder for a team run of this project (created if missing)
-  mem board runs                 this project's team runs
-  mem board post|read|reply|close|thread|promote|archive --run <id>
+  mem team path --run <id>       the folder for a team run's working files, in this project (created if missing)
+  mem team runs                  this project's team runs
+  mem project                    which project memory this folder uses, and why
+  mem project use <name>|--none  choose it for a folder without git or a project file (new or existing name; --none = global only)
   mem projects                   the projects memory knows, to look at another one: --scope projects/<id> or --dir <its folder>
   mem policy | mem instructions [--cli]   the rules agents follow
 `;
@@ -48,8 +50,9 @@ const listOpt = (v: unknown) => (v === undefined ? [] : Array.isArray(v) ? v.map
 const kv = (v: unknown) => Object.fromEntries(listOpt(v).map((s) => { const i = s.indexOf("="); if (i < 1) throw new Error(`expected key=value, got "${s}"`); return [s.slice(0, i), s.slice(i + 1)]; }));
 const print = (x: unknown) => console.log(typeof x === "string" ? x : JSON.stringify(x, null, 2));
 
-const SAVE_USAGE = `usage: mem save --summary "one line" [--body "details"] [--type fact|lesson|decision] [--scope global|project] [--name short-name] [--dir <project folder>]
-  (also accepted: mem save "one line" ["details"])`;
+const SAVE_USAGE = `usage: mem save --scope global|project --summary "one line" [--body "details"] [--type fact|lesson|decision] [--name short-name] [--dir <project folder>]
+  (also accepted: mem save --scope global|project "one line" ["details"])
+  ${SCOPE_NEEDED}`;
 
 /** Accept the forms agents commonly guess, so a save works on the first try:
  *  --title = --summary; --text/--content/--value/--note = --body; --kind = --type;
@@ -130,6 +133,19 @@ async function main(argv: string[]) {
 
     // ---------- memory ----------
     case "index": { const { values: v } = opts(rest, {}); return print(mem.index(v.dir as string | undefined)); }
+    case "project": {
+      const { values: v, positionals: [sub, name] } = opts(rest, { none: { type: "boolean" } });
+      const dir = (v.dir as string | undefined) ?? process.cwd();
+      if (sub === "use") {
+        if (!name && !v.none) throw new Error("usage: mem project use <name> | mem project use --none");
+        const id = chooseProject(dir, v.none ? null : String(name));
+        return print(id ? `this folder now uses project memory "${id}" (with global)` : "this folder now uses global memory only");
+      }
+      if (sub) throw new Error("usage: mem project [use <name>|--none]");
+      const f = findProject(dir);
+      const why = { env: "set by MEM_PROJECT", chosen: "chosen for this folder", folder: "found from git / project file" };
+      return print(f?.id ? `project "${f.id}" (${why[f.how]} at ${f.root})` : f ? `global only (${why[f.how]} at ${f.root})` : "no project: global only (mem project use <name> to choose one)");
+    }
     case "projects": {
       const { values: v } = opts(rest, {});
       const ps = mem.projects(v.dir as string | undefined);
@@ -158,6 +174,7 @@ async function main(argv: string[]) {
       } catch (e) { throw new Error(`${(e as Error).message}\n${SAVE_USAGE}`); }
       const v = saveArgs(parsed.values, parsed.positionals);
       if (!v.summary) throw new Error(`nothing to save\n${SAVE_USAGE}`);
+      if (!v.scope) throw new Error(`${SCOPE_NEEDED}\n${SAVE_USAGE}`);
       return print(mem.save({ summary: String(v.summary), body: v.body as string | undefined, name: v.name as string | undefined, type: v.type as string | undefined,
         scope: v.scope as string | undefined, tags: v.tags ? String(v.tags).split(",").map((s) => s.trim()).filter(Boolean) : undefined,
         fields: kv(v.field), force: !!v.force, expires: v.expires as string | undefined, cwd: v.dir as string | undefined }));
@@ -207,34 +224,20 @@ async function main(argv: string[]) {
       throw new Error("usage: mem recipe find|get|save|result|list");
     }
 
-    // ---------- team board ----------
-    case "board": {
+    // ---------- team runs ----------
+    case "team": case "board": {
       const [sub, ...r] = rest;
-      const { values: v, positionals } = opts(r, { run: { type: "string" }, role: { type: "string" }, kind: { type: "string" }, to: { type: "string" },
-        title: { type: "string" }, body: { type: "string" }, "reply-to": { type: "string" }, for: { type: "string" }, status: { type: "string" },
-        since: { type: "string" }, limit: { type: "string" }, scope: { type: "string" } });
+      const { values: v } = opts(r, { run: { type: "string" } });
       const cwd = (v.dir as string | undefined) ?? process.cwd(); // runs live inside this folder's project
       if (sub === "runs") {
         const rs = board.runs(cwd);
-        return print(v.json ? rs : rs.map((r) => `${r.run}  ${r.done ? "done" : "in progress"}  open items: ${r.open}  changed ${r.changed}\n  ${r.path}`).join("\n") || "(no team runs in this project)");
+        return print(v.json ? rs : rs.map((r) => `${r.run}  ${r.done ? "done" : "in progress"}  changed ${r.changed}\n  ${r.path}`).join("\n") || "(no team runs in this project)");
       }
-      const run = String(v.run ?? "");
-      if (!run) throw new Error("--run <team run id> is required");
-      if (sub === "path") return print(board.runPath(run, cwd));
-      const role = String(v.role ?? "");
-      const fmt = (ps: board.View[]) => (v.json ? ps : ps.map(board.formatPost).join("\n") || "(no posts)");
-      const needRole = () => { if (!role) throw new Error("--role is required"); return role; };
-      if (sub === "post") return print(board.formatPost(board.post({ run, role: needRole(), kind: String(v.kind ?? "note"), title: String(v.title ?? ""), body: String(v.body ?? ""),
-        to: v.to as string | undefined, reply_to: v["reply-to"] as string | undefined }, cwd)));
-      if (sub === "reply") return print(board.formatPost(board.post({ run, role: needRole(), kind: String(v.kind ?? "answer"), title: String(v.title ?? ""), body: String(v.body ?? ""),
-        to: v.to as string | undefined, reply_to: positionals[0] }, cwd)));
-      if (sub === "close") return print(board.formatPost(board.close(run, positionals[0], needRole(), String(v.body ?? ""), cwd)));
-      if (sub === "read") return print(fmt(board.read(run, { for: v.for as string | undefined, kind: v.kind as string | undefined, status: v.status as string | undefined,
-        since: v.since as string | undefined, limit: v.limit ? Number(v.limit) : undefined }, cwd)));
-      if (sub === "thread") return print(fmt(board.read(run, { thread: positionals[0] }, cwd)));
-      if (sub === "promote") return print(board.promote(run, String(v.scope ?? "project"), cwd));
-      if (sub === "archive") return print(board.archive(run, cwd));
-      throw new Error("usage: mem board path|runs|post|read|reply|close|thread|promote|archive");
+      if (sub === "path") {
+        if (!v.run) throw new Error("--run <team run id> is required");
+        return print(board.runPath(String(v.run), cwd));
+      }
+      throw new Error("usage: mem team path --run <id> | mem team runs");
     }
     default: throw new Error(`unknown command "${cmd}". Run: mem help`);
   }

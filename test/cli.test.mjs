@@ -61,7 +61,7 @@ test("setup --no-mcp (company blocks MCP): rules use the mem command, no MCP con
   assert.doesNotMatch(rule, /memory_recall/);
   assert.ok(!fs.existsSync(path.join(s.repo, ".cursor", "mcp.json")));
   assert.ok(!fs.existsSync(path.join(s.repo, ".mcp.json")));
-  assert.match(fs.readFileSync(path.join(s.repo, "CLAUDE.md"), "utf8"), /mem save --summary/);
+  assert.match(fs.readFileSync(path.join(s.repo, "CLAUDE.md"), "utf8"), /mem save --scope global\|project --summary/);
   assert.match(s.run(["instructions", "--cli"]).out, /mem index/);
   // switching an MCP install to --no-mcp removes the old MCP entry
   const t = sandbox();
@@ -101,13 +101,13 @@ test("save: scopes, required fields, secrets, duplicates, update in place", () =
   const a = s.json(["save", "--summary", "User prefers pnpm over npm for every project", "--scope", "global", "--name", "user-uses-pnpm"]);
   assert.equal(a.action, "created");
   assert.equal(a.id, "global/user-uses-pnpm");
-  const p = s.json(["save", "--summary", "This repo uses Postgres 16 for storage"]);
+  const p = s.json(["save", "--scope", "project", "--summary", "This repo uses Postgres 16 for storage"]);
   assert.equal(p.id.split("/").slice(0, 2).join("/"), "projects/you-demo-app");
   // required field
-  assert.match(s.run(["save", "--summary", "Use OIDC first", "--type", "decision"], { allowFail: true }).err, /needs a "reason"/);
-  s.json(["save", "--summary", "Use OIDC login first", "--type", "decision", "--field", "reason=client needs SSO now"]);
+  assert.match(s.run(["save", "--scope", "project", "--summary", "Use OIDC first", "--type", "decision"], { allowFail: true }).err, /needs a "reason"/);
+  s.json(["save", "--scope", "project", "--summary", "Use OIDC login first", "--type", "decision", "--field", "reason=client needs SSO now"]);
   // secret
-  assert.match(s.run(["save", "--summary", "staging api_key: sk-live-ABCDEFGHIJKLMNOPQRSTUV"], { allowFail: true }).err, /secret/);
+  assert.match(s.run(["save", "--scope", "project", "--summary", "staging api_key: sk-live-ABCDEFGHIJKLMNOPQRSTUV"], { allowFail: true }).err, /secret/);
   // duplicate -> asked to update instead
   const dup = s.json(["save", "--summary", "User prefers pnpm over npm for all projects", "--scope", "global"]);
   assert.equal(dup.action, "similar_exists");
@@ -140,7 +140,7 @@ test("index: only this folder's drawers are read; big drawers stay correct after
   const scopes = () => execFileSync("node", ["-e", `const D=require(${JSON.stringify(require.resolve("better-sqlite3"))});const d=new D(${JSON.stringify(db)});console.log(d.prepare("select scope from scopes order by scope").all().map(r=>r.scope).join(","))`], { encoding: "utf8" }).trim();
   assert.equal(scopes(), "global,projects/you-demo-app", "the other project's drawer is not read");
   // saves by mem: found at once
-  s.json(["save", "--summary", "Refunds go through the ledger service first"]);
+  s.json(["save", "--scope", "project", "--summary", "Refunds go through the ledger service first"]);
   assert.match(s.run(["recall", "refunds ledger"]).out, /refunds-through-ledger/);
   // a file added by hand: found at once; deleted by hand: gone at once
   note(big, "hand", "Webhooks retry five times with backoff");
@@ -159,8 +159,8 @@ test("index: only this folder's drawers are read; big drawers stay correct after
 test("feedback changes ranking; index is a rebuildable cache", () => {
   const s = sandbox();
   s.run(["setup", "--tools", "cursor", "--scope", "project", "--no-schedule", "--yes"]);
-  s.json(["save", "--summary", "Migration lock: raise lock timeout to 30s", "--name", "migration-raise-timeout", "--type", "lesson"]);
-  s.json(["save", "--summary", "Migration lock: create index concurrently instead", "--name", "migration-concurrently", "--type", "lesson", "--force"]);
+  s.json(["save", "--scope", "project", "--summary", "Migration lock: raise lock timeout to 30s", "--name", "migration-raise-timeout", "--type", "lesson"]);
+  s.json(["save", "--scope", "project", "--summary", "Migration lock: create index concurrently instead", "--name", "migration-concurrently", "--type", "lesson", "--force"]);
   const order = () => s.json(["recall", "migration lock", "--json"]).map((h) => h.id.split("/").pop());
   for (let i = 0; i < 4; i++) s.run(["feedback", "migration-concurrently", "success"]);
   for (let i = 0; i < 3; i++) s.run(["feedback", "migration-raise-timeout", "fail"]);
@@ -177,9 +177,9 @@ test("feedback changes ranking; index is a rebuildable cache", () => {
 test("dreamer: proposal, safety checks, apply merges scores, links rewritten, compaction drops old lines", () => {
   const s = sandbox();
   s.run(["setup", "--tools", "cursor", "--scope", "project", "--no-schedule", "--yes"]);
-  s.json(["save", "--summary", "Site X asks for a 2FA code after login", "--name", "site-x-2fa", "--tags", "site-x,login"]);
-  s.json(["save", "--summary", "On site X wait for the 2FA code field after login", "--name", "site-x-login", "--tags", "site-x,login", "--force"]);
-  s.json(["save", "--summary", "Recipe notes: see [[site-x-login]] before running", "--name", "export-tips", "--force"]);
+  s.json(["save", "--scope", "project", "--summary", "Site X asks for a 2FA code after login", "--name", "site-x-2fa", "--tags", "site-x,login"]);
+  s.json(["save", "--scope", "project", "--summary", "On site X wait for the 2FA code field after login", "--name", "site-x-login", "--tags", "site-x,login", "--force"]);
+  s.json(["save", "--scope", "project", "--summary", "Recipe notes: see [[site-x-login]] before running", "--name", "export-tips", "--force"]);
   s.run(["feedback", "site-x-2fa", "success"]); s.run(["feedback", "site-x-2fa", "success"]); s.run(["feedback", "site-x-login", "success"]);
   const P = "projects/you-demo-app";
   const plan = { operations: [
@@ -219,8 +219,8 @@ test("dreamer: proposal, safety checks, apply merges scores, links rewritten, co
 test("dreamer with llm.provider: cursor calls the Cursor CLI read-only and reads JSON out of a chatty reply", () => {
   const s = sandbox();
   s.run(["setup", "--tools", "cursor", "--scope", "project", "--no-schedule", "--yes"]);
-  const a = s.json(["save", "--summary", "Deploy runs every Friday morning", "--name", "deploy-friday"]).id;
-  const b = s.json(["save", "--summary", "Deploys happen on Friday mornings", "--name", "deploy-day", "--force"]).id;
+  const a = s.json(["save", "--scope", "project", "--summary", "Deploy runs every Friday morning", "--name", "deploy-friday"]).id;
+  const b = s.json(["save", "--scope", "project", "--summary", "Deploys happen on Friday mornings", "--name", "deploy-day", "--force"]).id;
   // stand-in for cursor-agent: records its arguments, answers with text around a JSON plan
   const argsLog = path.join(s.root, "args.txt"), fake = path.join(s.root, "cursor-agent");
   const plan = { operations: [{ op: "merge", targets: [a, b], reason: "same fact",
@@ -241,8 +241,8 @@ test("dreamer with llm.provider: cursor calls the Cursor CLI read-only and reads
 test("dreamer: moves general project notes to global, blocks global notes with project details", () => {
   const s = sandbox();
   s.run(["setup", "--tools", "cursor", "--scope", "project", "--no-schedule", "--yes"]);
-  const gen = s.json(["save", "--summary", "Canary: 5% traffic, watch errors 30 min, then promote", "--name", "canary-steps"]).id;
-  const det = s.json(["save", "--summary", "Logs for this service are written under the app data folder", "--name", "log-folder", "--force"]).id;
+  const gen = s.json(["save", "--scope", "project", "--summary", "Canary: 5% traffic, watch errors 30 min, then promote", "--name", "canary-steps"]).id;
+  const det = s.json(["save", "--scope", "project", "--summary", "Logs for this service are written under the app data folder", "--name", "log-folder", "--force"]).id;
   const stub = path.join(s.root, "plan.json");
   fs.writeFileSync(stub, JSON.stringify({ operations: [
     { op: "update", targets: [gen], reason: "true for every project",
@@ -263,60 +263,75 @@ test("dreamer: mass-deletion brake stops a plan that removes too much", () => {
   s.run(["setup", "--tools", "cursor", "--scope", "project", "--no-schedule", "--yes"]);
   const ids = [];
   for (const t of ["alpha deploy steps", "beta deploy steps", "gamma deploy steps", "delta release notes", "epsilon release notes"])
-    ids.push(s.json(["save", "--summary", `${t} for the service`, "--force"]).id);
+    ids.push(s.json(["save", "--scope", "project", "--summary", `${t} for the service`, "--force"]).id);
   const stub = path.join(s.root, "plan.json");
   fs.writeFileSync(stub, JSON.stringify({ operations: ids.slice(0, 3).map((id) => ({ op: "delete", targets: [id], reason: "old" })) }));
   assert.match(s.run(["dream"], { env: { MEM_LLM_STUB: stub } }).out, /stopped: would remove 3 of 5/);
 });
 
-test("team board: parallel writers, filters, close, promote", async () => {
-  const s = sandbox();
-  s.run(["setup", "--tools", "cursor", "--scope", "project", "--no-schedule", "--yes"]);
-  const writers = Array.from({ length: 6 }, (_, w) => new Promise((resolve, reject) => {
-    const script = `for i in $(seq 1 15); do node ${JSON.stringify(CLI)} board post --run r1 --role dev${w} --kind note --title "n$i" >/dev/null || exit 1; done`;
-    const p = spawn("bash", ["-c", script], { env: s.env, cwd: s.repo });
-    p.on("exit", (c) => (c === 0 ? resolve() : reject(new Error(`writer ${w} failed`))));
-  }));
-  await Promise.all(writers);
-  assert.equal(s.run(["board", "read", "--run", "r1", "--json"]).out ? JSON.parse(s.run(["board", "read", "--run", "r1", "--json"]).out).length : 0, 90);
-  const q = s.run(["board", "post", "--run", "r1", "--role", "dev", "--kind", "question", "--to", "ba", "--title", "Which IdP?"]).out.split(" ")[0];
-  assert.match(s.run(["board", "read", "--run", "r1", "--for", "ba", "--status", "open"]).out, /Which IdP/);
-  s.run(["board", "reply", q, "--run", "r1", "--role", "ba", "--to", "dev", "--title", "Okta sandbox"]);
-  assert.match(s.run(["board", "read", "--run", "r1", "--for", "ba", "--status", "open"]).out, /no posts/);
-  const issue = s.run(["board", "post", "--run", "r1", "--role", "qc", "--kind", "issue", "--to", "dev", "--title", "Logout loops"]).out.split(" ")[0];
-  s.run(["board", "close", issue, "--run", "r1", "--role", "dev"]);
-  assert.match(s.run(["board", "thread", issue, "--run", "r1"]).out, /issue\/closed/);
-  s.run(["board", "post", "--run", "r1", "--role", "ba", "--kind", "decision", "--to", "all", "--title", "Use OIDC first", "--body", "client needs SSO now"]);
-  const promoted = s.json(["board", "promote", "--run", "r1"]);
-  assert.equal(promoted.length, 1);
-  assert.match(s.run(["recall", "OIDC"]).out, /decision/);
-  assert.equal(s.json(["board", "promote", "--run", "r1"]).length, 0, "promote is safe to repeat");
-  s.json(["board", "archive", "--run", "r1"]);
-  assert.match(s.run(["board", "read", "--run", "r1"]).out, /no posts/);
-});
-
 test("team runs live inside their project, are not notes, and other projects can't see them", () => {
   const s = sandbox();
   s.run(["setup", "--tools", "cursor", "--scope", "project", "--no-mcp", "--no-schedule", "--yes"]);
-  // run folder: under this project
-  const dir = s.run(["board", "path", "--run", "story-login"]).out;
+  // run folder: under this project; what goes in it is the workflow's business
+  const dir = s.run(["team", "path", "--run", "story-login"]).out;
   assert.equal(dir, path.join(s.mem, "projects", "you-demo-app", "teams", "story-login"));
+  assert.equal(s.run(["board", "path", "--run", "story-login"]).out, dir, "old name still works");
   fs.writeFileSync(path.join(dir, "backlog.md"), "---\nsummary: ITEM-1 login form\n---\nAC: user can log in\n");
-  s.run(["board", "post", "--run", "story-login", "--role", "dev", "--kind", "question", "--to", "po", "--title", "Remember me box?"]);
-  assert.match(s.run(["board", "runs"]).out, /story-login {2}in progress {2}open items: 1/);
+  assert.match(s.run(["team", "runs"]).out, /story-login {2}in progress/);
   assert.doesNotMatch(s.run(["recall", "login form"]).out, /ITEM-1/, "run files are never searched as notes");
+  fs.writeFileSync(path.join(dir, "report.md"), "# done\n");
+  assert.match(s.run(["team", "runs"]).out, /story-login {2}done/);
+  // the board / promote commands are gone: memory doesn't run the team's workflow
+  assert.match(s.run(["team", "post", "--run", "story-login"], { allowFail: true }).err, /usage: mem team path/);
   // another repo has its own runs
   const other = path.join(s.root, "other"); fs.mkdirSync(other);
   execFileSync("git", ["init", "-q", other]); execFileSync("git", ["-C", other, "remote", "add", "origin", "git@github.com:you/orders.git"]);
-  assert.match(s.run(["board", "read", "--run", "story-login"], { cwd: other }).out, /no posts/);
-  assert.match(s.run(["board", "runs"], { cwd: other }).out, /no team runs/);
-  // outside a git repo there is no project: refused with what to do
+  assert.match(s.run(["team", "runs"], { cwd: other }).out, /no team runs/);
+  // a folder with no project: refused with what to do
   const loose = path.join(s.root, "loose"); fs.mkdirSync(loose);
-  assert.match(s.run(["board", "path", "--run", "x"], { cwd: loose, allowFail: true }).err, /no project here[\s\S]*--dir/);
-  assert.match(s.run(["board", "path", "--run", "x", "--dir", s.repo], { cwd: loose }).out, /you-demo-app/);
-  // backup: run files are ignored, the report is kept
+  assert.match(s.run(["team", "path", "--run", "x"], { cwd: loose, allowFail: true }).err, /no project memory[\s\S]*mem project use/);
+  assert.match(s.run(["team", "path", "--run", "x", "--dir", s.repo], { cwd: loose }).out, /you-demo-app/);
+  // backup: run files are ignored, the report is kept; folder choices stay on this computer
   const ignore = fs.readFileSync(path.join(s.mem, ".gitignore"), "utf8");
-  assert.match(ignore, /projects\/\*\/teams\/\*\/\*/); assert.match(ignore, /!projects\/\*\/teams\/\*\/report\.md/);
+  assert.match(ignore, /projects\/\*\/teams\/\*\/\*/); assert.match(ignore, /!projects\/\*\/teams\/\*\/report\.md/); assert.match(ignore, /folders\.json/);
+});
+
+test("the folder a session starts in: git or a project file makes it a project, otherwise the user is asked once", () => {
+  const s = sandbox();
+  s.run(["setup", "--tools", "claude", "--scope", "project", "--no-mcp", "--no-schedule", "--yes"]);
+  const hook = (input) => {
+    const r = spawnSync(process.execPath, [CLI, "hook"], { cwd: input.cwd, env: s.env, input: JSON.stringify(input), encoding: "utf8" });
+    return r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput.additionalContext : null;
+  };
+  s.json(["save", "--scope", "project", "--summary", "Demo app deploys on Fridays"]);
+  // the repo folder itself: its project, no question
+  const atRepo = hook({ hook_event_name: "SessionStart", session_id: "r", cwd: s.repo });
+  assert.match(atRepo, /Fridays/); assert.doesNotMatch(atRepo, /ask the user/);
+  // an empty folder inside the repo: not a project by itself -> asked, the repo above is offered, its notes are not loaded
+  const app = path.join(s.repo, "test"); fs.mkdirSync(app);
+  const asked = hook({ hook_event_name: "SessionStart", session_id: "a", cwd: app });
+  assert.match(asked, /no project memory yet[\s\S]*ask the user[\s\S]*New memory for this folder \(name "test"[\s\S]*"you-demo-app"[\s\S]*global memory only[\s\S]*mem project use/);
+  assert.doesNotMatch(asked, /Fridays/);
+  assert.match(hook({ hook_event_name: "SubagentStart", cwd: app }), /No project memory is chosen[\s\S]*save only global/);
+  // the user chooses a new one: remembered for the folder and its sub-folders, no question next time
+  assert.match(s.run(["project", "use", "hello-app"], { cwd: app }).out, /"hello-app"/);
+  const told = hook({ hook_event_name: "UserPromptSubmit", session_id: "a", cwd: app });
+  assert.match(told, /project memory for this folder is now global \+ projects\/hello-app/, "the open session learns the choice");
+  assert.doesNotMatch(hook({ hook_event_name: "SessionStart", session_id: "b", cwd: app }), /ask the user/);
+  fs.mkdirSync(path.join(app, "src"));
+  assert.match(s.json(["save", "--scope", "project", "--summary", "Hello app returns 404 for unknown routes"], { cwd: path.join(app, "src") }).id, /^projects\/hello-app\//);
+  assert.match(s.run(["project"], { cwd: app }).out, /project "hello-app" \(chosen for this folder/);
+  // or an existing one, or global only
+  const two = path.join(s.root, "scratch"); fs.mkdirSync(two);
+  s.run(["project", "use", "you-demo-app"], { cwd: two });
+  assert.match(hook({ hook_event_name: "SessionStart", session_id: "c", cwd: two }), /Fridays/);
+  s.run(["project", "use", "--none"], { cwd: two });
+  assert.match(s.run(["save", "--scope", "project", "--summary", "x y z"], { cwd: two, allowFail: true }).err, /no project memory/);
+  assert.doesNotMatch(hook({ hook_event_name: "SessionStart", session_id: "d", cwd: two }), /ask the user/, "global only was the answer: not asked again");
+  // a sub-folder with its own project file inside a repo is its own project
+  const py = path.join(s.repo, "svc"); fs.mkdirSync(py); fs.writeFileSync(path.join(py, "pyproject.toml"), '[project]\nname = "hello-world-python"\n');
+  assert.match(s.run(["project"], { cwd: py }).out, /project "hello-world-python" \(found from git \/ project file/);
+  assert.doesNotMatch(hook({ hook_event_name: "SessionStart", session_id: "e", cwd: py }), /ask the user|Fridays/);
 });
 
 test("project without git: found from its project files, by declared name; home-level folders never count", () => {
@@ -325,23 +340,23 @@ test("project without git: found from its project files, by declared name; home-
   // a Node folder with no git, working from a subfolder: the package.json name is the project
   const bot = path.join(s.root, "scripts", "report-bot"); fs.mkdirSync(path.join(bot, "src", "steps"), { recursive: true });
   fs.writeFileSync(path.join(bot, "package.json"), JSON.stringify({ name: "@me/report-bot" }));
-  const saved = s.json(["save", "--summary", "Portal login needs the SSO button first"], { cwd: path.join(bot, "src", "steps") });
+  const saved = s.json(["save", "--scope", "project", "--summary", "Portal login needs the SSO button first"], { cwd: path.join(bot, "src", "steps") });
   assert.match(saved.id, /^projects\/report-bot\//);
   const v1 = path.join(s.root, "export.mjs"); fs.writeFileSync(v1, "export default async () => {};\n");
   assert.match(s.json(["recipe", "save", "--goal", "download report", "--script", v1], { cwd: bot }).id, /^projects\/report-bot\/recipes\//);
   // a Python folder: pyproject name; a folder with only a Dockerfile: its folder name
   const py = path.join(s.root, "canary-check"); fs.mkdirSync(py);
   fs.writeFileSync(path.join(py, "pyproject.toml"), '[project]\nname = "canary-checker"\n');
-  assert.match(s.json(["save", "--summary", "Checks run every 5 minutes"], { cwd: py }).id, /^projects\/canary-checker\//);
+  assert.match(s.json(["save", "--scope", "project", "--summary", "Checks run every 5 minutes"], { cwd: py }).id, /^projects\/canary-checker\//);
   const dk = path.join(s.root, "edge-proxy"); fs.mkdirSync(dk); fs.writeFileSync(path.join(dk, "Dockerfile"), "FROM nginx\n");
-  assert.match(s.json(["save", "--summary", "Proxy listens on 8443"], { cwd: dk }).id, /^projects\/edge-proxy\//);
+  assert.match(s.json(["save", "--scope", "project", "--summary", "Proxy listens on 8443"], { cwd: dk }).id, /^projects\/edge-proxy\//);
   // projects stay apart
   assert.doesNotMatch(s.run(["index"], { cwd: py }).out, /SSO button/);
   // home and home-level folders are never a project, even with a CLAUDE.md in them
   fs.writeFileSync(path.join(s.home, "CLAUDE.md"), "# me\n");
-  assert.match(s.run(["save", "--summary", "x y z"], { cwd: s.home, allowFail: true }).err, /no project here/);
+  assert.match(s.run(["save", "--scope", "project", "--summary", "x y z"], { cwd: s.home, allowFail: true }).err, /no project memory/);
   const dl = path.join(s.home, "Downloads"); fs.mkdirSync(dl); fs.writeFileSync(path.join(dl, "package.json"), "{}");
-  assert.match(s.run(["save", "--summary", "x y z"], { cwd: dl, allowFail: true }).err, /no project here/);
+  assert.match(s.run(["save", "--scope", "project", "--summary", "x y z"], { cwd: dl, allowFail: true }).err, /no project memory/);
 });
 
 test("global vs project: no-project saves are refused, global saves with project names are refused, other projects are a fallback", () => {
@@ -355,12 +370,12 @@ test("global vs project: no-project saves are refused, global saves with project
   assert.match(s.run(["save", "--scope", "global", "--summary", "Canary in namespace prod-a at 5%"], { allowFail: true }).err, /"prod-a"/);
   assert.match(s.run(["save", "--scope", "global", "--summary", "Logs are in /Users/me/work/logs"], { allowFail: true }).err, /\/Users\/me\/work\/logs/);
   s.json(["save", "--scope", "global", "--summary", "Canary onboarding: 5% traffic, watch errors 30 min, then promote; rollback = scale canary to 0"]);
-  s.json(["save", "--summary", "Canary here: service payments-api in namespace prod-a"]);
+  s.json(["save", "--scope", "project", "--summary", "Canary here: service payments-api in namespace prod-a"]);
   assert.match(s.run(["save", "--scope", "global", "--summary", "Docs examples may use namespace prod-a", "--force"]).out, /created/, "force keeps it");
   // outside a git repo: only global, project saves refused, the overview says so
   const loose = path.join(s.root, "loose"); fs.mkdirSync(loose);
-  assert.match(s.run(["save", "--summary", "Tests run on port 4000"], { cwd: loose, allowFail: true }).err, /no project here[\s\S]*ask the user/);
-  assert.match(s.run(["index"], { cwd: loose }).out, /no project for this folder/);
+  assert.match(s.run(["save", "--scope", "project", "--summary", "Tests run on port 4000"], { cwd: loose, allowFail: true }).err, /no project memory[\s\S]*Ask the user/);
+  assert.match(s.run(["index"], { cwd: loose }).out, /no project memory for this folder/);
   // project B: finds the global how-to, not A's names
   const b = path.join(s.root, "orders"); fs.mkdirSync(b);
   execFileSync("git", ["init", "-q", b]); execFileSync("git", ["-C", b, "remote", "add", "origin", "git@github.com:you/orders.git"]);
@@ -384,7 +399,7 @@ test("recipes: stored here, run by the workflow: save, find, get, report results
   assert.equal(saved.id, "projects/you-demo-app/recipes/export-monthly-report"); assert.equal(saved.version, 1);
   // outside a git repo a recipe is refused, never silently global
   const loose = path.join(s.root, "loose"); fs.mkdirSync(loose);
-  assert.match(s.run(["recipe", "save", "--goal", "x", "--script", v1], { cwd: loose, allowFail: true }).err, /no project here/);
+  assert.match(s.run(["recipe", "save", "--goal", "x", "--script", v1], { cwd: loose, allowFail: true }).err, /no project memory/);
   assert.ok(saved.script.endsWith("v1.mjs") && fs.existsSync(saved.script));
   // the workflow looks it up and gets everything it needs to run it itself
   const f = s.json(["recipe", "find", "--goal", "export the monthly report", "--url", "https://site-x.example.com/other"], { env });
@@ -413,7 +428,7 @@ test("recipes: stored here, run by the workflow: save, find, get, report results
 test("ask: memory only when no vector DB is configured", () => {
   const s = sandbox();
   s.run(["setup", "--tools", "cursor", "--scope", "project", "--no-schedule", "--yes"]);
-  s.json(["save", "--summary", "Deploys run every Friday at 10am", "--force"]);
+  s.json(["save", "--scope", "project", "--summary", "Deploys run every Friday at 10am", "--force"]);
   const a = s.json(["ask", "when do deploys run"]);
   assert.equal(a.route, "memory");
   const b = s.json(["ask", "what does the security policy document say about key rotation"]);
@@ -428,10 +443,13 @@ test("MCP server: tools listed, save and recall through MCP, same notes as the C
   const client = new Client({ name: "test", version: "1" });
   await client.connect(new StdioClientTransport({ command: process.execPath, args: [CLI, "mcp"], env: s.env, cwd: s.repo }));
   const names = (await client.listTools()).tools.map((t) => t.name);
-  for (const n of ["memory_index", "memory_recall", "memory_open", "memory_save", "memory_feedback", "recipe_find", "recipe_get", "recipe_result", "recipe_save", "board_read", "board_post"])
+  for (const n of ["memory_index", "memory_recall", "memory_open", "memory_save", "memory_feedback", "recipe_find", "recipe_get", "recipe_result", "recipe_save", "memory_project_use", "team_path", "team_runs"])
     assert.ok(names.includes(n), n);
-  const saved = await client.callTool({ name: "memory_save", arguments: { summary: "Tests run with vitest in watch mode", project_dir: s.repo } });
+  const saved = await client.callTool({ name: "memory_save", arguments: { summary: "Tests run with vitest in watch mode", scope: "project", project_dir: s.repo } });
   assert.match(saved.content[0].text, /created/);
+  const noScope = await client.callTool({ name: "memory_save", arguments: { summary: "Tests run with vitest", project_dir: s.repo } });
+  assert.equal(noScope.isError, true, "scope is required");
+  for (const gone of ["board_post", "board_read", "board_promote"]) assert.ok(!names.includes(gone), gone);
   const leak = await client.callTool({ name: "memory_save", arguments: { summary: "password: hunter22222", scope: "global" } });
   assert.equal(leak.isError, true);
   await client.close();
@@ -442,7 +460,7 @@ test("mem save accepts the forms agents guess, and a wrong one shows the usage",
   const s = sandbox();
   const note = (r) => fs.readFileSync(JSON.parse(r.out).file, "utf8");
   // plain text: short name first, then the text; first sentence becomes the summary, all of it the body
-  const a = s.run(["save", "health-endpoint-rules", "GET /health returns JSON. POST /health returns 404."]);
+  const a = s.run(["save", "--scope", "project", "health-endpoint-rules", "GET /health returns JSON. POST /health returns 404."]);
   assert.match(JSON.parse(a.out).id, /health-endpoint-rules$/);
   assert.match(note(a), /summary: GET \/health returns JSON\./);
   assert.match(note(a), /POST \/health returns 404/);
@@ -453,10 +471,12 @@ test("mem save accepts the forms agents guess, and a wrong one shows the usage",
   const c = s.run(["save", "--summary", "Port comes from PORT env", "--scope", "global", "--", "Default 3000 when unset"]);
   assert.match(note(c), /Default 3000 when unset/);
   // help and errors show how to call it
-  assert.match(s.run(["save", "--help"]).out, /usage: mem save --summary/);
+  assert.match(s.run(["save", "--help"]).out, /usage: mem save --scope global\|project --summary/);
+  // no drawer chosen: refused with how to choose (whoever saves decides, from what the note says)
+  assert.match(s.run(["save", "--summary", "Port comes from PORT env"], { allowFail: true }).err, /choose where this note belongs[\s\S]*true in any repo/);
   const bad = s.run(["save", "--frobnicate", "x"], { allowFail: true });
   assert.notEqual(bad.code, 0);
-  assert.match(bad.err, /usage: mem save --summary/);
+  assert.match(bad.err, /usage: mem save --scope/);
 });
 
 test("Claude Code hooks: setup installs them next to the user's own hooks, they add memory context and ask once to save, uninstall removes only ours", () => {
@@ -480,10 +500,10 @@ test("Claude Code hooks: setup installs them next to the user's own hooks, they 
   };
   // start: the memory index goes into the context
   assert.match(hook({ hook_event_name: "SessionStart", cwd: s.repo }).hookSpecificOutput.additionalContext, /memory is empty/);
-  s.run(["save", "--summary", "Use port 4000 for local servers", "--type", "fact"]);
+  s.run(["save", "--scope", "project", "--summary", "Use port 4000 for local servers", "--type", "fact"]);
   const sub = hook({ hook_event_name: "SubagentStart", cwd: s.repo, agent_type: "x" }).hookSpecificOutput;
   assert.equal(sub.hookEventName, "SubagentStart");
-  assert.match(sub.additionalContext, /port 4000[\s\S]*sub-agent/);
+  assert.match(sub.additionalContext, /port 4000[\s\S]*sub-agent[\s\S]*Every save picks a drawer/);
 
   // stop: real work without a save -> asked once; otherwise no output
   const tx = (name, lines) => { const f = path.join(s.root, name); fs.writeFileSync(f, lines.map((l) => JSON.stringify(l)).join("\n")); return f; };
@@ -516,17 +536,24 @@ test("Claude Code hooks: setup installs them next to the user's own hooks, they 
   const subStop = hook({ hook_event_name: "SubagentStop", agent_transcript_path: worked, stop_hook_active: false });
   assert.match(subStop.reason, /same final report/);
   assert.equal(hook({ hook_event_name: "Stop", transcript_path: path.join(s.root, "missing.jsonl") }), null);
+  // a team run was closed (its report.md written in memory's teams/ folder): asked once, even if something was saved
+  const runDir = path.join(s.mem, "projects", "you-demo-app", "teams", "story-x");
+  const closed = tx("closed.jsonl", [user("deliver it"), tool("mcp__agent-memory__memory_save"), tool("Agent"), tool("Write", { file_path: path.join(runDir, "report.md"), content: "# report" })]);
+  const team = hook({ hook_event_name: "Stop", transcript_path: closed });
+  assert.match(team.reason, /a team run was closed[\s\S]*global = true in any repo/);
+  const localRun = tx("local.jsonl", [user("deliver it"), tool("mcp__agent-memory__memory_save"), tool("Write", { file_path: path.join(s.repo, ".sdlc-team", "r", "report.md") })]);
+  assert.equal(hook({ hook_event_name: "Stop", transcript_path: localRun }), null, "a run kept outside memory is not memory's business");
   // an open session is told only what changed since it last saw memory, and nothing when nothing changed
   const prompt = (sid) => hook({ hook_event_name: "UserPromptSubmit", session_id: sid, cwd: s.repo });
   hook({ hook_event_name: "SessionStart", session_id: "s1", cwd: s.repo });
   assert.equal(prompt("s1"), null, "nothing changed: no output, 0 tokens");
-  s.run(["save", "--summary", "Prod deploy uses port 8443", "--name", "prod-port"]);
+  s.run(["save", "--scope", "project", "--summary", "Prod deploy uses port 8443", "--name", "prod-port"]);
   const up = prompt("s1").hookSpecificOutput;
   assert.equal(up.hookEventName, "UserPromptSubmit");
   assert.match(up.additionalContext, /^Memory changed[\s\S]*\+ new {5}projects\/you-demo-app\/prod-port: Prod deploy uses port 8443/);
   assert.doesNotMatch(up.additionalContext, /port 4000/, "unchanged notes are not repeated");
   assert.equal(prompt("s1"), null, "each change is told once");
-  s.run(["save", "--summary", "Prod deploy uses port 9443 now", "--name", "prod-port"]);
+  s.run(["save", "--scope", "project", "--summary", "Prod deploy uses port 9443 now", "--name", "prod-port"]);
   s.run(["feedback", "prod-port", "fail"]);
   const up2 = prompt("s1").hookSpecificOutput.additionalContext;
   assert.match(up2, /✗ wrong {3}projects\/you-demo-app\/prod-port/, "latest change of a note wins");
@@ -534,19 +561,19 @@ test("Claude Code hooks: setup installs them next to the user's own hooks, they 
   assert.match(prompt("s1").hookSpecificOutput.additionalContext, /- deleted projects\/you-demo-app\/prod-port/);
   assert.equal(prompt("resumed-session"), null, "a session mem didn't start begins counting now");
   // a note made and deleted between two messages is not news
-  s.run(["save", "--summary", "Temporary thing to try", "--name", "tmp-try"]); s.run(["forget", "tmp-try"]);
+  s.run(["save", "--scope", "project", "--summary", "Temporary thing to try", "--name", "tmp-try"]); s.run(["forget", "tmp-try"]);
   assert.equal(prompt("s1"), null);
   // only what matters to what the session was shown: a small overview, then a change to a note that isn't in it
   fs.writeFileSync(path.join(s.mem, "memory.config.yaml"), "retrieval:\n  l0_budget_tokens: 40\n");
   for (const [n, sum] of [["a-one", "Alpha service uses gRPC"], ["b-two", "Beta jobs run nightly"], ["c-three", "Gamma cache is Redis"]])
-    s.run(["save", "--summary", sum, "--name", n, "--force"]);
+    s.run(["save", "--scope", "project", "--summary", sum, "--name", n, "--force"]);
   for (let i = 0; i < 3; i++) s.run(["feedback", "a-one", "success"]);
   for (let i = 0; i < 3; i++) s.run(["feedback", "c-three", "fail"]);
   const start = hook({ hook_event_name: "SessionStart", session_id: "s2", cwd: s.repo }).hookSpecificOutput.additionalContext;
   assert.match(start, /a-one/); assert.doesNotMatch(start, /c-three/, "low score: not in the small overview");
-  s.run(["save", "--summary", "Gamma cache is Redis 7", "--name", "c-three"]);   // edit a note the session wasn't shown, still low score
+  s.run(["save", "--scope", "project", "--summary", "Gamma cache is Redis 7", "--name", "c-three"]);   // edit a note the session wasn't shown, still low score
   assert.equal(prompt("s2"), null, "a change to a note the session wasn't shown: nothing, search has it");
-  s.run(["save", "--summary", "Alpha service uses gRPC with TLS", "--name", "a-one"]); // edit a shown note
+  s.run(["save", "--scope", "project", "--summary", "Alpha service uses gRPC with TLS", "--name", "a-one"]); // edit a shown note
   assert.match(prompt("s2").hookSpecificOutput.additionalContext, /~ updated projects\/you-demo-app\/a-one: Alpha service uses gRPC with TLS/);
   assert.equal(spawnSync(process.execPath, [CLI, "hook"], { env: s.env, input: "not json", encoding: "utf8" }).status, 0); // never breaks the session
 

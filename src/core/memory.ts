@@ -31,9 +31,9 @@ const CANDIDATES = 200; // per drawer: the most useful and the most recently use
 
 export const index = (cwd = process.cwd(), budget = loadConfig().retrieval.l0_budget_tokens): string => overview(cwd, budget).text;
 
-/** The overview text, plus which notes it shows and the lowest score shown (to tell an open session later what matters to it). */
-export function overview(cwd = process.cwd(), budget = loadConfig().retrieval.l0_budget_tokens): { text: string; shown: string[]; minRank: number } {
-  const chain = searchChain(cwd);
+/** The overview text, plus which notes it shows and the lowest score shown (to tell an open session later what matters to it).
+ *  `chain` = the drawers to show (default: global + this folder's project). */
+export function overview(cwd = process.cwd(), budget = loadConfig().retrieval.l0_budget_tokens, chain = searchChain(cwd)): { text: string; shown: string[]; minRank: number } {
   const db = freshIndex(chain); // only these drawers are checked and read
   const total = (db.prepare(`SELECT count(*) c FROM notes WHERE scope IN (${inList(chain.length)})`).get(...chain) as any).c;
   // Each query walks an index (scope, base) or (scope, fresh) and stops after CANDIDATES rows: a few hundred rows, not millions.
@@ -42,8 +42,7 @@ export function overview(cwd = process.cwd(), budget = loadConfig().retrieval.l0
   const cand = new Map<string, any>();
   for (const s of chain) for (const r of [...byBase.all(s, CANDIDATES), ...byFresh.all(s, CANDIDATES)] as any[]) cand.set(r.id, r);
   db.close();
-  const noProject = detectProject(cwd) ? "" :
-    "\n(no project for this folder: no git repo and no project file such as package.json, so only global memory is shown. For one project's memory, pass --dir <its folder>.)";
+  const noProject = chain.length > 1 ? "" : "\n(no project memory for this folder: only global is shown)";
   if (!total) return { text: `(memory is empty for: ${chain.join(", ")})${noProject}`, shown: [], minRank: 0 };
   const rows = [...cand.values()].map((r) => ({ ...r, rank: r.base * recencyAt(r.fresh) })).sort((a, b) => b.rank - a.rank);
   const lines = [`scopes: ${chain.join(", ")}`];

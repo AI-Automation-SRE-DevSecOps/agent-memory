@@ -5,6 +5,7 @@ import * as mem from "./core/memory.js";
 import { ask } from "./core/router.js";
 import { policyText } from "./core/policy.js";
 import * as board from "./board.js";
+import { chooseProject } from "./core/scope.js";
 import { describe, findRecipe, getRecipe, recordResult, saveRecipe } from "./recipes/registry.js";
 
 /** MCP server: the same memory actions as the CLI, for Claude Code, Cursor and any MCP client. */
@@ -32,16 +33,21 @@ export async function startMcp() {
 
   s.registerTool("memory_save", {
     description: `Save one lasting fact, lesson or decision. If a similar note exists you get "similar_exists": save again with that note's name to update it, instead of creating a duplicate.
-scope: "project" (this repo, default) or "global" (true in every project, with no project names, paths or values; a mixed note is saved as two). Outside a git repo pass project_dir, or ask the user which project.
+scope (required, you decide from what the note says): "global" = true in any repo (e.g. how a library or tool behaves; no project names, paths or values), "project" = only this project (its rules, design, names, values). A mixed note is saved as two.
 type: fact | lesson | decision (decision needs fields.reason) | any type from memory.config.yaml.
 POLICY:\n${policyText()}`,
     inputSchema: {
       summary: z.string().describe("one line"), body: z.string().optional(), name: z.string().optional().describe("reuse an existing name to update"),
-      type: z.string().optional(), scope: z.string().optional(), tags: z.array(z.string()).optional(),
+      type: z.string().optional(), scope: z.enum(["global", "project"]).describe("global = true in any repo; project = only this project"), tags: z.array(z.string()).optional(),
       fields: z.record(z.string(), z.any()).optional().describe("extra fields for the type, e.g. {reason: '...'}"),
       force: z.boolean().optional().describe("keep both even if a similar note exists"), project_dir: dirArg,
     },
   }, (a) => run(() => mem.save({ ...a, cwd: cwd(a.project_dir) })));
+
+  s.registerTool("memory_project_use", {
+    description: "Choose the project memory for a folder that has no git and no project file (ask the user first): a new or existing project name, or none = global only. Remembered for that folder.",
+    inputSchema: { name: z.string().optional().describe("project name, new or existing; omit for global only"), project_dir: dirArg },
+  }, (a) => run(() => { const id = chooseProject(cwd(a.project_dir), a.name ?? null); return id ? `this folder now uses project memory "${id}" (with global)` : "this folder now uses global memory only"; }));
 
   s.registerTool("memory_projects", {
     description: "The projects memory knows (id, notes, recipes, team runs). Use an id as scope projects/<id> to look at another project's memory.",
@@ -95,35 +101,15 @@ POLICY:\n${policyText()}`,
     return { id: `${r.recipe.scope}/recipes/${r.recipe.name}`, version: r.version, created: r.created, script: describe(r.recipe).script };
   }));
 
-  s.registerTool("board_path", {
-    description: "The run folder of a team run in this project (created if missing): the team keeps the run's files (brief, backlog, reports) there.",
+  s.registerTool("team_path", {
+    description: "The folder for a team run's working files (multi-agent work), in this project (created if missing).",
     inputSchema: { run: z.string(), project_dir: dirArg },
   }, (a) => run(() => board.runPath(a.run, cwd(a.project_dir))));
 
-  s.registerTool("board_runs", {
-    description: "This project's team runs: id, done or in progress, open board items, run folder.",
+  s.registerTool("team_runs", {
+    description: "This project's team runs: id, done or in progress, run folder.",
     inputSchema: { project_dir: dirArg },
   }, (a) => run(() => board.runs(cwd(a.project_dir))));
-
-  s.registerTool("board_read", {
-    description: "Read the team board (multi-agent work). Use for=<your role> and status=open before each step; since=<last id seen> to get only new posts.",
-    inputSchema: { run: z.string(), for: z.string().optional(), kind: z.string().optional(), status: z.string().optional(), since: z.string().optional(), thread: z.string().optional(), limit: z.number().int().optional(), project_dir: dirArg },
-  }, (a) => run(() => board.read(a.run, a, cwd(a.project_dir)).map(board.formatPost).join("\n") || "(no posts)"));
-
-  s.registerTool("board_post", {
-    description: "Post to the team board. kind: question | answer | issue | decision | lesson | task | note. to: a role or 'all'. reply_to: id of the post you answer.",
-    inputSchema: { run: z.string(), role: z.string(), kind: z.string(), title: z.string(), body: z.string().optional(), to: z.string().optional(), reply_to: z.string().optional(), project_dir: dirArg },
-  }, (a) => run(() => { const { project_dir, ...p } = a; return board.formatPost(board.post({ ...p, body: p.body ?? "" }, cwd(project_dir))); }));
-
-  s.registerTool("board_close", {
-    description: "Close a question, issue or task on the team board.",
-    inputSchema: { run: z.string(), id: z.string(), role: z.string(), why: z.string().optional(), project_dir: dirArg },
-  }, (a) => run(() => board.formatPost(board.close(a.run, a.id, a.role, a.why, cwd(a.project_dir)))));
-
-  s.registerTool("board_promote", {
-    description: "At the end of a team run: copy its decision and lesson posts into this project's memory as notes (safe to repeat).",
-    inputSchema: { run: z.string(), project_dir: dirArg },
-  }, (a) => run(() => board.promote(a.run, "project", cwd(a.project_dir))));
 
   await s.connect(new StdioServerTransport());
 }

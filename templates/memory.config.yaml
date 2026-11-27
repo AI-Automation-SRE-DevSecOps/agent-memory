@@ -7,13 +7,13 @@ setup:
   mcp: true # false = the AI uses the mem command instead (when your company blocks MCP)
   schedule: true # schedule the weekly cleanup (and the daily sync when sync.mode is auto)
 
-# Drawers notes live in: "global" = true in every project, "project" = the git repo you work in (from its git remote).
-# Without git, the project is the nearest folder with a project file (package.json, pyproject.toml, Dockerfile, ...).
-# Where no project is found, only global is used, and project saves are refused.
+# Drawers notes live in: "global" = true in any repo, "project" = the project you work in. Every save picks one (the AI decides from the note).
+# The project: the folder you start in, if it has git or a project file (package.json, pyproject.toml, go.mod, Dockerfile, ...).
+# A folder with neither: the AI asks you once which project memory to use (new, existing, or global only) and memory remembers it.
 scopes: [global, project]
 
-# Team runs (sub-agents working together, e.g. the sdlc-team plugin): projects/<project>/teams/<run>/.
-# Short-term: never searched as notes, not backed up (except report.md); lasting lessons are promoted to notes.
+# Team runs (several agents on one task): their working files go in projects/<project>/teams/<run>/.
+# Short-term: never searched as notes, not backed up (except report.md); lasting lessons are saved as notes.
 teams:
   keep_days: 30 # a run folder untouched this long is removed by the weekly job (report.md is kept)
 

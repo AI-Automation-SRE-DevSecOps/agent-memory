@@ -8,7 +8,7 @@ const tryGit = (...args: string[]) => { try { return git(...args); } catch { ret
 
 export const isRepo = () => fs.existsSync(inHome(".git"));
 
-const IGNORE = [".index/", ".dreams/", ".logs/", "runs/", "projects/*/teams/*/*", "!projects/*/teams/*/report.md", ".install.json", "stats/.compact.lock", ""].join("\n");
+const IGNORE = [".index/", ".dreams/", ".logs/", "runs/", "folders.json", "projects/*/teams/*/*", "!projects/*/teams/*/report.md", ".install.json", "stats/.compact.lock", ""].join("\n");
 
 /** Make the memory folder a git repo: local history and undo for every cleanup. */
 export function ensureRepo() {

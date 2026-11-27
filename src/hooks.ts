@@ -3,14 +3,15 @@ import path from "node:path";
 import { loadConfig } from "./core/config.js";
 import { overview, ranks } from "./core/memory.js";
 import { changesSince, freshIndex } from "./core/search-index.js";
-import { searchChain } from "./core/scope.js";
-import { DAY_MS, inHome } from "./core/paths.js";
+import { searchChain, startProject, startQuestion } from "./core/scope.js";
+import { DAY_MS, inHome, memHome } from "./core/paths.js";
 
 /**
  * Claude Code hooks: Claude Code runs these itself, so memory use doesn't depend on the AI remembering a rule.
  *   SessionStart / SubagentStart -> put the memory index into the agent's context (reading is guaranteed)
  *   UserPromptSubmit             -> only changes that matter to what the session was shown (0 tokens otherwise)
- *   Stop                         -> once per session, when real work is finished with no save, ask the agent to save what it learned
+ *   Stop                         -> once per session, when real work is finished with no save, or a team run was closed,
+ *                                   ask the agent to save what it learned
  *                                   (not when it only paused to ask the user; sub-agents only if save_check_subagents)
  * A hook must never break the session: every error ends in "no output".
  */
@@ -20,17 +21,19 @@ export interface HookInput {
 }
 
 const WORK_TOOLS = new Set(["Write", "Edit", "NotebookEdit", "Bash", "Agent", "Task"]);
-const SAVE_CMD = /\bmem\s+(save|recipe\s+save|board\s+promote)\b/;
+const SAVE_CMD = /\bmem\s+(save|recipe\s+save)\b/;
 
 const CHECK_TAG = "Memory check (agent-memory)";
 
 /** Reads a transcript:
  *  work / saved: tool calls after the last real user prompt (whole transcript when not `sinceLastPrompt`);
  *  asked: the memory check already ran in this transcript;
- *  lastText: the agent's last words, to tell "finished" from "paused to ask the user". */
+ *  lastText: the agent's last words, to tell "finished" from "paused to ask the user";
+ *  teamReport: a team run's report.md (in this memory's teams/ folders) was written, i.e. a team run was closed. */
 export function scanTranscript(file: string | undefined, sinceLastPrompt: boolean) {
-  let work = 0, saved = false, asked = false, lastText = "";
-  if (!file || !fs.existsSync(file)) return { work, saved, asked, lastText };
+  let work = 0, saved = false, asked = false, lastText = "", teamReport = false;
+  if (!file || !fs.existsSync(file)) return { work, saved, asked, lastText, teamReport };
+  const home = memHome();
   for (const line of fs.readFileSync(file, "utf8").split("\n")) {
     if (!line.trim()) continue;
     if (line.includes(CHECK_TAG)) asked = true;
@@ -48,11 +51,13 @@ export function scanTranscript(file: string | undefined, sinceLastPrompt: boolea
       if (b?.type === "text" && String(b.text ?? "").trim()) lastText = String(b.text);
       if (b?.type !== "tool_use") continue;
       const name = String(b.name ?? "");
+      const input = JSON.stringify(b.input ?? {});
+      if (input.includes(home) && /\/teams\/[^/"]+\/report\.md/.test(input)) teamReport = true;
       if (/(^|__)(memory_save|recipe_save)$/.test(name) || (name === "Bash" && SAVE_CMD.test(String(b.input?.command ?? "")))) saved = true;
       else if (WORK_TOOLS.has(name)) work++;
     }
   }
-  return { work, saved, asked, lastText };
+  return { work, saved, asked, lastText, teamReport };
 }
 
 /** The agent stopped to ask the user something (a checkpoint), so the work isn't finished yet. */
@@ -61,10 +66,18 @@ export function asksUser(text: string): boolean {
   return end.endsWith("?");
 }
 
-const SAVE_REASON = (subagent: boolean) =>
-  `${CHECK_TAG}, before you finish: if this work taught you something lasting that isn't saved yet ` +
+/** The one rule for where a note goes, given to every session and sub-agent. Whoever saves decides, from what the note says. */
+export const SCOPE_RULE =
+  "Every save picks a drawer, from what the note says: global = true in any repo (e.g. \"Python's BaseHTTPRequestHandler turns // into / in self.path\"), " +
+  "project = only this project (e.g. \"this app reads its port from PORT, default 8000\"). A note that mixes both is saved as two notes.";
+
+const SAVE_REASON = (subagent: boolean, team: boolean) =>
+  (team
+    ? `${CHECK_TAG}: a team run was closed. Save its lasting lessons and decisions that aren't saved yet (one note each, not run status such as "approved" or "done"). `
+    : `${CHECK_TAG}, before you finish: if this work taught you something lasting that isn't saved yet `) +
   "(a rule, constraint or preference the user stated, a project fact that isn't in the code, a lesson from a failure, or a decision with its reason), " +
-  "save it now with memory_save or `mem save --summary \"...\" --body \"...\"` (pass project_dir / --dir with the project folder if you worked outside the current folder). " +
+  "save it now with memory_save or `mem save --scope global|project --summary \"...\" --body \"...\"` (pass project_dir / --dir with the project folder if you worked outside the current folder). " +
+  SCOPE_RULE + " " +
   "Use only agent-memory for this: writing memory or notes files yourself (for example a MEMORY.md or memory/ folder) doesn't count, and if you already did that, save the same items with `mem save` too. " +
   "Describe the project, not where your copy of it sits: no folder paths of your working copy in notes. " +
   "Don't save one-off task details. If there is nothing worth saving, don't save anything." +
@@ -75,11 +88,11 @@ const seenDir = () => inHome(".index", "sessions");
 const seenFile = (session: string) => path.join(seenDir(), `${session.replace(/[^\w-]/g, "_")}.json`);
 
 /** What this session has seen: when it last got memory (ms), the notes in its overview, and the lowest score shown there. */
-interface Seen { at: number; shown: string[]; minRank: number }
+interface Seen { at: number; shown: string[]; minRank: number; chain?: string[] }
 function seenBy(session: string): Seen | null {
   try {
     const j = JSON.parse(fs.readFileSync(seenFile(session), "utf8"));
-    return Number(j.at) ? { at: Number(j.at), shown: Array.isArray(j.shown) ? j.shown : [], minRank: j.minRank ?? Infinity } : null;
+    return Number(j.at) ? { at: Number(j.at), shown: Array.isArray(j.shown) ? j.shown : [], minRank: j.minRank ?? Infinity, chain: Array.isArray(j.chain) ? j.chain : undefined } : null;
   } catch { return null; }
 }
 function markSeen(session: string | undefined, seen: Seen) {
@@ -147,18 +160,31 @@ export function handleHook(input: HookInput): object | null {
     const who = event === "SubagentStart"
       ? "You are a sub-agent. Check memory for your step (memory_recall / `mem recall`), and save lasting lessons at the end of your step."
       : "Check it before you work (memory_recall / `mem recall`), and save lasting rules, facts, lessons and decisions as you learn them.";
-    const how = "Save to this memory only through memory_save or the `mem save` command, never by writing memory files yourself.";
-    const o = overview(cwd);
-    if (event === "SessionStart") markSeen(input.session_id, { at: Date.now(), shown: o.shown, minRank: o.minRank }); // later prompts: only changes to these
-    return { hookSpecificOutput: { hookEventName: event, additionalContext: `Long-term memory (agent-memory), notes for ${cwd}:\n${o.text}\n${who} ${how}` } };
+    const how = "Save to this memory only through memory_save or the `mem save` command, never by writing memory files yourself. " + SCOPE_RULE;
+    // The folder a session starts in is a project only if it has git or a project file itself, or the user chose one for it.
+    const start = startProject(cwd);
+    const chain = start === "ask" ? ["global"] : searchChain(cwd);
+    const o = overview(cwd, undefined, chain);
+    const ask = start === "ask"
+      ? "\n" + (event === "SessionStart" ? startQuestion(cwd, projectIds()) : "No project memory is chosen for this folder yet: save only global notes, report project lessons to the lead.")
+      : "";
+    if (event === "SessionStart") markSeen(input.session_id, { at: Date.now(), shown: o.shown, minRank: o.minRank, chain }); // later prompts: only changes to these
+    return { hookSpecificOutput: { hookEventName: event, additionalContext: `Long-term memory (agent-memory), notes for ${cwd}:\n${o.text}\n${who} ${how}${ask}` } };
   }
 
   if (event === "UserPromptSubmit") {
     if (!cfg.updates_on_prompt || !input.session_id) return null;
     const seen = seenBy(input.session_id);
-    if (!seen) { markSeen(input.session_id, { at: Date.now(), shown: [], minRank: Infinity }); return null; } // a session we didn't start: start now
+    if (!seen) { markSeen(input.session_id, { at: Date.now(), shown: [], minRank: Infinity, chain: searchChain(cwd) }); return null; } // a session we didn't start: start now
+    const chain = searchChain(cwd);
+    if (seen.chain && seen.chain.join() !== chain.join()) {
+      // The project changed since the session started (e.g. the user just chose one for this folder): show its overview once.
+      const o = overview(cwd, undefined, chain);
+      markSeen(input.session_id, { at: Date.now(), shown: o.shown, minRank: o.minRank, chain });
+      return { hookSpecificOutput: { hookEventName: event, additionalContext: `Long-term memory (agent-memory), project memory for this folder is now ${chain.join(" + ")}:\n${o.text}` } };
+    }
     const { text, shown } = updates(cwd, seen);
-    markSeen(input.session_id, { at: Date.now(), shown, minRank: seen.minRank }); // after reading: what the index noticed meanwhile is told
+    markSeen(input.session_id, { at: Date.now(), shown, minRank: seen.minRank, chain }); // after reading: what the index noticed meanwhile is told
     return text ? { hookSpecificOutput: { hookEventName: event, additionalContext: text } } : null; // nothing that matters changed: 0 tokens
   }
 
@@ -167,13 +193,20 @@ export function handleHook(input: HookInput): object | null {
     const subagent = event === "SubagentStop";
     // sub-agents report to a lead, which saves the team's lessons at the end; checking each one only adds interruptions
     if (subagent && !cfg.save_check_subagents) return null;
-    const { work, saved, asked, lastText } = scanTranscript(subagent ? input.agent_transcript_path : input.transcript_path, !subagent);
-    if (asked || saved || work < cfg.min_work_calls) return null; // at most once per session
+    const { work, saved, asked, lastText, teamReport } = scanTranscript(subagent ? input.agent_transcript_path : input.transcript_path, !subagent);
+    if (asked) return null; // at most once per session
+    // A closed team run is asked about even if something was saved during it: its report holds the run's lessons.
+    if (!teamReport && (saved || work < cfg.min_work_calls)) return null;
     const last = typeof input.last_assistant_message === "string" ? input.last_assistant_message : lastText;
     if (asksUser(last)) return null; // paused at a checkpoint, not finished
-    return { decision: "block", reason: SAVE_REASON(subagent) };
+    return { decision: "block", reason: SAVE_REASON(subagent, teamReport) };
   }
   return null;
+}
+
+/** Project ids memory already has (offered when the user is asked which project a folder belongs to). */
+function projectIds(): string[] {
+  try { return fs.readdirSync(inHome("projects"), { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name); } catch { return []; }
 }
 
 export async function runHook(): Promise<void> {
