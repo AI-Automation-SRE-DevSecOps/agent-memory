@@ -111,10 +111,9 @@ export function saveRecipe(s: SaveRecipe): { recipe: Recipe; version: number; cr
   return { recipe: r, version, created: !existing };
 }
 
-/** Recipes go to the app if MEM_APP is set, else the project, else global. */
+/** Recipes belong to the project. With no project they are refused (never silently global); pass scope global on purpose. */
 function defaultScope(cwd?: string) {
-  for (const s of ["app", "project"]) { try { return resolveScope(s, cwd); } catch { /* not active */ } }
-  return "global";
+  return resolveScope("project", cwd);
 }
 
 /** The runner reports how a replay went; this feeds `mem status` and the recipe's track record. */

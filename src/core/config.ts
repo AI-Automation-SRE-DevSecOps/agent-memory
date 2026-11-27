@@ -6,7 +6,9 @@ import { PKG_DIR, inHome } from "./paths.js";
 export interface TypeSpec { required: string[]; optional?: string[] }
 
 export interface Config {
+  setup: { tools: string[]; scope: string; mcp: boolean; schedule: boolean };
   scopes: string[];
+  teams: { keep_days: number };
   types: Record<string, TypeSpec>;
   retrieval: { l0_budget_tokens: number; l1_budget_tokens: number; top_k: number };
   scoring: { start_confidence: number; recency_half_life_days: number; recency_floor: number };
@@ -14,7 +16,6 @@ export interface Config {
   dedupe: { similarity: number };
   dreamer: {
     schedule: string; auto_apply: boolean; max_delete_percent: number; instructions: string;
-    transcripts: { claude_code: boolean; days: number; max_messages: number };
   };
   recipes: { min_match_score: number; side_effect_words: string[] };
   llm: { provider: "claude" | "cursor"; command: string; model: string; max_budget_usd: number };
@@ -22,6 +23,7 @@ export interface Config {
   vector_db: Record<string, unknown>[];
   policy: { file: string; block_patterns: string[] };
   sync: { mode: "off" | "manual" | "auto"; remote: string; schedule: string };
+  hooks: { context_on_start: boolean; updates_on_prompt: boolean; save_check_on_stop: boolean; save_check_subagents: boolean; min_work_calls: number };
 }
 
 /** The repo's templates/ folder is the source of truth; setup copies it into the memory folder. */

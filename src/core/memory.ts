@@ -1,25 +1,23 @@
 import fs from "node:fs";
+import path from "node:path";
 import { loadConfig } from "./config.js";
-import { listNotes, noteFile, parseNote, writeNote } from "./notes.js";
+import { noteFile, parseNote, removeNote, writeNote } from "./notes.js";
 import { checkFields, findSecret } from "./policy.js";
-import { resolveScope, searchChain } from "./scope.js";
-import { freshIndex } from "./search-index.js";
+import { detectProject, resolveScope, searchChain } from "./scope.js";
+import { projectMarkers } from "./specific.js";
+import { freshIndex, recencyAt, scopeToken } from "./search-index.js";
 import { appendEvent, recordOutcome, type Outcome } from "./stats.js";
-import { DAY_MS, jaccard, slug, today, tokens, words } from "./paths.js";
+import { DAY_MS, inHome, jaccard, slug, today, tokens, words } from "./paths.js";
 
-export interface Hit { id: string; type: string; summary: string; score: number }
+export interface Hit { id: string; type: string; summary: string; score: number; other?: boolean }
 
 // ---------- ranking: text match x note score x recency ----------
 export function noteScore(conf: number, s = 0, f = 0) {
   return (conf * 2 + s) / (2 + s + f); // the starting confidence counts like 2 earlier votes
 }
 export function recency(updated: string, last?: string | null) {
-  const { recency_half_life_days: hl, recency_floor: floor } = loadConfig().scoring;
-  const t = Math.max(Date.parse(updated) || 0, last ? Date.parse(last) || 0 : 0);
-  const age = Math.max(0, (Date.now() - t) / DAY_MS);
-  return floor + (1 - floor) * Math.pow(0.5, age / hl);
+  return recencyAt(Math.max(Date.parse(updated) || 0, last ? Date.parse(last) || 0 : 0));
 }
-const conf = (c: number | null) => c ?? loadConfig().scoring.start_confidence;
 
 function ftsQuery(q: string) {
   const w = [...words(q)];
@@ -29,41 +27,78 @@ function ftsQuery(q: string) {
 const inList = (n: number) => Array(n).fill("?").join(",");
 
 // ---------- L0: overview of the active scopes ----------
-export function index(cwd = process.cwd(), budget = loadConfig().retrieval.l0_budget_tokens): string {
+const CANDIDATES = 200; // per drawer: the most useful and the most recently used notes; the overview is picked from these
+
+export const index = (cwd = process.cwd(), budget = loadConfig().retrieval.l0_budget_tokens): string => overview(cwd, budget).text;
+
+/** The overview text, plus which notes it shows and the lowest score shown (to tell an open session later what matters to it). */
+export function overview(cwd = process.cwd(), budget = loadConfig().retrieval.l0_budget_tokens): { text: string; shown: string[]; minRank: number } {
   const chain = searchChain(cwd);
-  const db = freshIndex();
-  const rows = db.prepare(`SELECT n.*, s.s, s.f, s.last FROM notes n LEFT JOIN stats s ON s.id=n.id WHERE n.scope IN (${inList(chain.length)})`).all(...chain) as any[];
+  const db = freshIndex(chain); // only these drawers are checked and read
+  const total = (db.prepare(`SELECT count(*) c FROM notes WHERE scope IN (${inList(chain.length)})`).get(...chain) as any).c;
+  // Each query walks an index (scope, base) or (scope, fresh) and stops after CANDIDATES rows: a few hundred rows, not millions.
+  const byBase = db.prepare("SELECT id, type, summary, base, fresh FROM notes WHERE scope=? ORDER BY base DESC LIMIT ?");
+  const byFresh = db.prepare("SELECT id, type, summary, base, fresh FROM notes WHERE scope=? ORDER BY fresh DESC LIMIT ?");
+  const cand = new Map<string, any>();
+  for (const s of chain) for (const r of [...byBase.all(s, CANDIDATES), ...byFresh.all(s, CANDIDATES)] as any[]) cand.set(r.id, r);
   db.close();
-  if (!rows.length) return `(memory is empty for: ${chain.join(", ")})`;
-  rows.forEach((r) => (r.rank = noteScore(conf(r.confidence), r.s ?? 0, r.f ?? 0) * recency(r.updated, r.last)));
-  rows.sort((a, b) => b.rank - a.rank);
+  const noProject = detectProject(cwd) ? "" :
+    "\n(no project for this folder: no git repo and no project file such as package.json, so only global memory is shown. For one project's memory, pass --dir <its folder>.)";
+  if (!total) return { text: `(memory is empty for: ${chain.join(", ")})${noProject}`, shown: [], minRank: 0 };
+  const rows = [...cand.values()].map((r) => ({ ...r, rank: r.base * recencyAt(r.fresh) })).sort((a, b) => b.rank - a.rank);
   const lines = [`scopes: ${chain.join(", ")}`];
-  let used = tokens(lines[0]), omitted = 0;
+  const shown: string[] = [];
+  let used = tokens(lines[0]), minRank = Infinity;
   for (const r of rows) {
     const line = `- ${r.id} [${r.type}]: ${r.summary.slice(0, 90)}`;
-    if (used + tokens(line) > budget - 12) { omitted++; continue; }
-    lines.push(line); used += tokens(line);
+    if (used + tokens(line) > budget - 12) continue;
+    lines.push(line); used += tokens(line); shown.push(r.id); minRank = Math.min(minRank, r.rank);
   }
+  const omitted = total - shown.length;
   if (omitted) lines.push(`(+${omitted} more: use recall)`);
-  return lines.join("\n");
+  // Everything fit: any new note would have been shown too.
+  return { text: lines.join("\n") + noProject, shown, minRank: omitted ? minRank : 0 };
+}
+
+/** Current score (usefulness x freshness) of some notes, for deciding whether a change matters to an open session. */
+export function ranks(ids: string[], cwd = process.cwd()): Map<string, number> {
+  if (!ids.length) return new Map();
+  const db = freshIndex(searchChain(cwd));
+  const rows = db.prepare(`SELECT id, base, fresh FROM notes WHERE id IN (${inList(ids.length)})`).all(...ids) as any[];
+  db.close();
+  return new Map(rows.map((r) => [r.id, r.base * recencyAt(r.fresh)]));
 }
 
 // ---------- L1: search ----------
-export function recall(query: string, opts: { cwd?: string; scope?: string; k?: number; type?: string; dedupe?: boolean } = {}): Hit[] {
-  const cfg = loadConfig().retrieval;
+/**
+ * Search. Looks in global + this project (or one named scope). When that finds nothing and no scope was named,
+ * it looks in the other projects too and marks those hits as `other` (from another project: check it fits here).
+ */
+export function recall(query: string, opts: { cwd?: string; scope?: string; k?: number; type?: string; dedupe?: boolean; fallback?: boolean } = {}): Hit[] {
   const q = ftsQuery(query);
   if (!q) return [];
   const chain = opts.scope ? [resolveScope(opts.scope, opts.cwd)] : searchChain(opts.cwd);
-  const db = freshIndex();
-  const rows = db.prepare(`SELECT n.id, n.type, n.summary, n.confidence, n.updated, s.s, s.f, s.last,
-      bm25(fts, 5.0, 3.0, 2.0, 1.0) AS bm FROM fts JOIN notes n ON n.rowid=fts.rowid LEFT JOIN stats s ON s.id=n.id
-      WHERE fts MATCH ? AND n.scope IN (${inList(chain.length)}) ${opts.type ? "AND n.type=?" : ""}
-      ORDER BY bm LIMIT 50`).all(q, ...chain, ...(opts.type ? [opts.type] : [])) as any[];
+  const hits = search(q, chain, false, opts);
+  if (hits.length || opts.scope || opts.fallback === false) return hits;
+  return search(q, chain, true, opts).map((h) => ({ ...h, other: true }));
+}
+
+function search(q: string, chain: string[], others: boolean, opts: { k?: number; type?: string; dedupe?: boolean }): Hit[] {
+  const cfg = loadConfig().retrieval;
+  // The drawer is part of the full-text match, so only notes in these drawers are scored, not all of memory.
+  const text = `{name summary tags body} : (${q})`;
+  const match = others ? text : `scope : (${chain.map((s) => `"${scopeToken(s)}"`).join(" OR ")}) AND ${text}`;
+  const where = others ? `AND n.scope LIKE 'projects/%' AND n.scope NOT IN (${inList(chain.length)})` : "";
+  const db = freshIndex(others ? undefined : chain);
+  const rows = db.prepare(`SELECT n.id, n.type, n.summary, n.base, n.fresh, bm25(fts, 5.0, 3.0, 2.0, 1.0, 0.0) AS bm
+      FROM fts JOIN notes n ON n.rowid=fts.rowid
+      WHERE fts MATCH ? ${where} ${opts.type ? "AND n.type=?" : ""}
+      ORDER BY bm LIMIT 50`).all(match, ...(others ? chain : []), ...(opts.type ? [opts.type] : [])) as any[];
   db.close();
   const best = Math.max(...rows.map((r) => -r.bm), 1e-9);
   const hits = rows.map((r) => ({
     id: r.id, type: r.type, summary: r.summary,
-    score: (-r.bm / best) * noteScore(conf(r.confidence), r.s ?? 0, r.f ?? 0) * recency(r.updated, r.last),
+    score: (-r.bm / best) * r.base * recencyAt(r.fresh),
   })).sort((a, b) => b.score - a.score);
   const out: Hit[] = [];
   for (const h of hits) {
@@ -75,6 +110,7 @@ export function recall(query: string, opts: { cwd?: string; scope?: string; k?: 
 
 export function formatHits(hits: Hit[], budget = loadConfig().retrieval.l1_budget_tokens) {
   const lines: string[] = [];
+  if (hits.some((h) => h.other)) lines.push("(nothing in this project or global; these are from other projects: use the general idea, not their names or values)");
   for (const h of hits) {
     const line = `${h.score.toFixed(2)} ${h.id} [${h.type}] ${h.summary}`;
     if (tokens([...lines, line].join("\n")) > budget) break;
@@ -84,27 +120,35 @@ export function formatHits(hits: Hit[], budget = loadConfig().retrieval.l1_budge
 }
 
 // ---------- L2: open one note ----------
-export function resolveId(ref: string, cwd = process.cwd()): string | null {
-  const all = listNotes();
-  if (all.some((n) => n.id === ref)) return ref;
+/** Find a note by full id ("projects/x/name") or by name (this folder's drawers first). Reads the index, not the files. */
+function resolveNote(ref: string, cwd = process.cwd()): { id: string; file: string } | null {
   const chain = searchChain(cwd);
-  const byName = all.filter((n) => n.name === ref || n.id.endsWith(`/${ref}`));
-  byName.sort((a, b) => chain.indexOf(b.scope) - chain.indexOf(a.scope)); // prefer the most specific active scope
-  return byName[0]?.id ?? null;
+  const idScope = ref.includes("/") ? ref.slice(0, ref.lastIndexOf("/")) : null;
+  const db = freshIndex(idScope ? [...new Set([...chain, idScope])] : chain);
+  try {
+    const exact = db.prepare("SELECT id, file FROM notes WHERE id=?").get(ref) as any;
+    if (exact) return exact;
+    const name = ref.split("/").pop()!;
+    const byName = db.prepare("SELECT id, file, scope FROM notes WHERE name=?").all(name) as any[];
+    byName.sort((a, b) => chain.indexOf(b.scope) - chain.indexOf(a.scope)); // prefer the most specific active drawer
+    return byName[0] ? { id: byName[0].id, file: byName[0].file } : null;
+  } finally { db.close(); }
 }
 
+export const resolveId = (ref: string, cwd = process.cwd()) => resolveNote(ref, cwd)?.id ?? null;
+
 export function open(ref: string, cwd = process.cwd()): { id: string; text: string; note?: string } | null {
-  let id = resolveId(ref, cwd);
+  let n = resolveNote(ref, cwd);
   let note: string | undefined;
-  if (!id) {
-    const near = recall(ref.replace(/[-/]/g, " "), { cwd, k: 1 })[0];
+  if (!n) {
+    const near = recall(ref.replace(/[-/]/g, " "), { cwd, k: 1, fallback: false })[0];
     if (!near) return null;
-    id = near.id;
-    note = `"${ref}" not found; closest match: ${id}`;
+    n = resolveNote(near.id, cwd);
+    if (!n) return null;
+    note = `"${ref}" not found; closest match: ${n.id}`;
   }
-  const n = listNotes().find((x) => x.id === id)!;
-  recordOutcome(id, "used");
-  return { id, text: fs.readFileSync(n.file, "utf8"), note };
+  recordOutcome(n.id, "used");
+  return { id: n.id, text: fs.readFileSync(n.file, "utf8"), note };
 }
 
 // ---------- save ----------
@@ -124,13 +168,19 @@ export function save(input: SaveInput): SaveResult {
   const secret = findSecret([input.summary, input.body ?? "", JSON.stringify(input.fields ?? {}), (input.tags ?? []).join(" ")].join("\n"));
   if (secret) throw new Error("rejected: looks like a secret or credential (never stored)");
   const scope = resolveScope(input.scope, input.cwd);
+  if (scope === "global" && !input.force) {
+    const marks = projectMarkers([input.summary, input.body ?? "", JSON.stringify(input.fields ?? {})].join("\n"), input.cwd);
+    if (marks.length)
+      throw new Error(`refused: looks specific to one project (${marks.slice(0, 6).map((m) => `"${m}"`).join(", ")}). ` +
+        "Save the general part with scope global, and these details with scope project. If it really is true for every project, save again with force.");
+  }
   const name = slug(input.name ?? [...words(input.summary)].slice(0, 6).join("-"));
   const file = noteFile(scope, name);
   const existing = fs.existsSync(file) ? parseNote(fs.readFileSync(file, "utf8"), file) : null;
 
   if (!existing && !input.force) {
     const sim = loadConfig().dedupe.similarity;
-    const near = recall(input.summary, { cwd: input.cwd, scope: input.scope, k: 3, dedupe: false })
+    const near = recall(input.summary, { cwd: input.cwd, scope: input.scope, k: 3, dedupe: false, fallback: false })
       .filter((h) => jaccard(words(h.summary), words(input.summary)) >= sim);
     if (near.length)
       return { action: "similar_exists", similar: near, hint: `update it instead: save again with name "${near[0].id.split("/").pop()}" (or force to keep both)` };
@@ -147,6 +197,23 @@ export function save(input: SaveInput): SaveResult {
   return { action: existing ? "updated" : "created", id: `${scope}/${name}`, file: path };
 }
 
+// ---------- projects ----------
+/** The projects memory knows, so an agent can look at another one (scope projects/<id>). */
+export function projects(cwd = process.cwd()) {
+  const root = inHome("projects");
+  if (!fs.existsSync(root)) return [];
+  const here = detectProject(cwd);
+  const db = freshIndex();
+  const counts = new Map((db.prepare("SELECT scope, count(*) c FROM notes WHERE scope LIKE 'projects/%' GROUP BY scope").all() as any[]).map((r) => [r.scope, r.c]));
+  db.close();
+  const count = (dir: string) => (fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => !f.startsWith(".")).length : 0);
+  return fs.readdirSync(root, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => ({
+    id: `projects/${e.name}`, current: e.name === here,
+    notes: counts.get(`projects/${e.name}`) ?? 0,
+    recipes: count(path.join(root, e.name, "recipes")), runs: count(path.join(root, e.name, "teams")),
+  }));
+}
+
 // ---------- feedback / forget ----------
 export function feedback(ref: string, outcome: Outcome, cwd = process.cwd()) {
   const id = resolveId(ref, cwd);
@@ -156,10 +223,9 @@ export function feedback(ref: string, outcome: Outcome, cwd = process.cwd()) {
 }
 
 export function forget(ref: string, cwd = process.cwd()) {
-  const id = resolveId(ref, cwd);
-  if (!id) throw new Error(`note not found: ${ref}`);
-  const n = listNotes().find((x) => x.id === id)!;
-  fs.rmSync(n.file);
-  appendEvent({ event: "deleted", id });
-  return { id, action: "deleted" };
+  const n = resolveNote(ref, cwd);
+  if (!n) throw new Error(`note not found: ${ref}`);
+  removeNote(n.file);
+  appendEvent({ event: "deleted", id: n.id });
+  return { id: n.id, action: "deleted" };
 }

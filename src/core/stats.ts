@@ -114,6 +114,23 @@ export function compact(): { folded: number; kept: number } {
   }
 }
 
+/** Lines appended to the usage log since byte `from` (for the index to fold in without re-reading everything). */
+export function eventsFrom(from: number): { events: any[]; end: number; ino: number } {
+  const file = eventsFile();
+  if (!fs.existsSync(file)) return { events: [], end: 0, ino: 0 };
+  const st = fs.statSync(file);
+  if (st.size <= from) return { events: [], end: st.size, ino: st.ino };
+  const fd = fs.openSync(file, "r");
+  try {
+    const buf = Buffer.alloc(st.size - from);
+    fs.readSync(fd, buf, 0, buf.length, from);
+    const text = buf.toString("utf8");
+    const cut = text.lastIndexOf("\n") + 1; // only whole lines; a half-written last line waits for next time
+    const events = text.slice(0, cut).split("\n").filter(Boolean).flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } });
+    return { events, end: from + Buffer.byteLength(text.slice(0, cut)), ino: st.ino };
+  } finally { fs.closeSync(fd); }
+}
+
 export function eventsSignature() {
   const f = eventsFile(), s = summaryFile();
   const sig = (p: string) => (fs.existsSync(p) ? `${fs.statSync(p).mtimeMs}:${fs.statSync(p).size}` : "-");

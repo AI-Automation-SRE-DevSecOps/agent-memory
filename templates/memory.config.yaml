@@ -1,30 +1,44 @@
 # agent-memory settings. Every value has a working default; change only what you need.
 
-# Drawers notes live in. "project" = the git repo you work in, "app" = MEM_APP, "team" = MEM_TEAM.
-scopes: [global, project, app, team]
+# What `mem setup` installs. It asks nothing: these values are used, and command-line flags override them.
+setup:
+  tools: [claude, cursor] # AI tools to connect: claude, cursor
+  scope: user # user = all your projects, project = only the folder you run setup in
+  mcp: true # false = the AI uses the mem command instead (when your company blocks MCP)
+  schedule: true # schedule the weekly cleanup (and the daily sync when sync.mode is auto)
+
+# Drawers notes live in: "global" = true in every project, "project" = the git repo you work in (from its git remote).
+# Without git, the project is the nearest folder with a project file (package.json, pyproject.toml, Dockerfile, ...).
+# Where no project is found, only global is used, and project saves are refused.
+scopes: [global, project]
+
+# Team runs (sub-agents working together, e.g. the sdlc-team plugin): projects/<project>/teams/<run>/.
+# Short-term: never searched as notes, not backed up (except report.md); lasting lessons are promoted to notes.
+teams:
+  keep_days: 30 # a run folder untouched this long is removed by the weekly job (report.md is kept)
 
 # Kinds of notes and the fields each must have. Add your own types here.
 types:
-  fact:     { required: [summary] }
-  lesson:   { required: [summary], optional: [avoid] }
+  fact: { required: [summary] }
+  lesson: { required: [summary], optional: [avoid] }
   decision: { required: [summary, reason] }
 
 # How much the AI reads per lookup (cheaper = smaller).
 retrieval:
-  l0_budget_tokens: 500     # size of the overview ("table of contents")
-  l1_budget_tokens: 300     # size of one search result list
-  top_k: 5                  # notes returned per search
+  l0_budget_tokens: 500 # size of the overview ("table of contents")
+  l1_budget_tokens: 300 # size of one search result list
+  top_k: 5 # notes returned per search
 
 # How notes rank over time.
 scoring:
-  start_confidence: 0.6     # trust of a brand-new note
+  start_confidence: 0.6 # trust of a brand-new note
   recency_half_life_days: 30
-  recency_floor: 0.3        # old notes fade, but never to zero
+  recency_floor: 0.3 # old notes fade, but never to zero
 
 # Usage log housekeeping.
 stats:
-  keep_raw_days: 90               # older log lines are folded into one summary per note
-  old_count_half_life_days: 365   # very old successes slowly count less
+  keep_raw_days: 90 # older log lines are folded into one summary per note
+  old_count_half_life_days: 365 # very old successes slowly count less
 
 # Saving: a new note this similar (0..1) to an existing one is refused as a duplicate.
 dedupe:
@@ -32,26 +46,30 @@ dedupe:
 
 # Cleanup job. Cron format: minute hour day-of-month month day-of-week.
 dreamer:
-  schedule: "0 3 * * 0"     # every Sunday 03:00
-  auto_apply: false         # false = propose only, you run `mem dream apply`
-  max_delete_percent: 20    # refuse a cleanup that would remove more than this
-  instructions: ""          # optional steering, e.g. "prefer shorter notes"
-  transcripts:
-    claude_code: true       # also read your recent Claude Code chats (only what you typed)
-    days: 7
-    max_messages: 200
+  schedule: "0 3 * * 0" # every Sunday 03:00
+  auto_apply: false # false = propose only, you run `mem dream apply`
+  max_delete_percent: 20 # refuse a cleanup that would remove more than this
+  instructions: "" # optional steering, e.g. "prefer shorter notes"
 
 # Saved scripts for repeated tasks. This tool only stores them; your workflow / agent runs them.
 recipes:
-  min_match_score: 0.3      # how close a goal must be to match a saved recipe (0..1)
-  side_effect_words: [payment, pay, delete, remove, submit, transfer]   # goals with these words are marked side_effects
+  min_match_score: 0.3 # how close a goal must be to match a saved recipe (0..1)
+  side_effect_words: [payment, pay, delete, remove, submit, transfer] # goals with these words are marked side_effects
+
+# Claude Code hooks (installed by `mem setup`): Claude Code runs them itself, so memory is used even when the AI forgets the rules.
+hooks:
+  context_on_start: true # put the memory index into every new session and sub-agent
+  updates_on_prompt: true # on each message: add only changes to notes the session was shown, or new notes good enough to be shown (nothing otherwise)
+  save_check_on_stop: true # when a session finishes real work without saving, ask it once to save what it learned (not when it pauses to ask you)
+  save_check_subagents: false # also ask each sub-agent (off: the lead saves the team's lessons, fewer interruptions)
+  min_work_calls: 2 # "real work" = at least this many edits, commands or sub-agent calls
 
 # AI used by the weekly cleanup. Uses your existing login, no API key needed.
 llm:
-  provider: claude          # claude = Claude Code CLI (`claude`) | cursor = Cursor CLI (`cursor-agent`, run `agent login` once)
-  command: ""               # empty = found automatically by `mem setup`
-  model: ""                 # empty = default (claude: sonnet; cursor: your Cursor default)
-  max_budget_usd: 0.5       # claude only: cost cap per call
+  provider: claude # claude = Claude Code CLI (`claude`) | cursor = Cursor CLI (`cursor-agent`, run `agent login` once)
+  command: "" # empty = found automatically by `mem setup`
+  model: "" # empty = default (claude: sonnet; cursor: your Cursor default)
+  max_budget_usd: 0.5 # claude only: cost cap per call
 
 # Memory first; the vector DB only for document questions or weak memory matches.
 routing:
@@ -69,11 +87,11 @@ routing:
 vector_db: []
 
 policy:
-  file: policy.md           # plain-English rules every agent follows
-  block_patterns: []        # extra regexes that are never stored, e.g. "\\bINV-[0-9]{6}\\b"
+  file: policy.md # plain-English rules every agent follows
+  block_patterns: [] # extra regexes that are never stored, e.g. "\\bINV-[0-9]{6}\\b"
 
-# Backup / multi-computer sync of this folder.
+# Backup / multi-computer sync of this folder. Set a private git repo URL as remote to turn it on.
 sync:
-  mode: off                 # off | manual | auto
-  remote: ""
-  schedule: "30 3 * * *"    # auto mode: every day 03:30
+  mode: off # off | manual | auto
+  remote: "" # your private git repo URL, e.g. git@github.com:you/my-memory.git
+  schedule: "30 3 * * *" # auto mode: every day 03:30

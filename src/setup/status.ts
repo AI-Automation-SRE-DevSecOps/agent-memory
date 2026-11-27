@@ -1,9 +1,9 @@
 import fs from "node:fs";
 import { loadConfig } from "../core/config.js";
-import { listNotes } from "../core/notes.js";
+import { freshIndex } from "../core/search-index.js";
 import { DAY_MS, memHome } from "../core/paths.js";
-import { currentCounts, eventsSince } from "../core/stats.js";
-import { activeBoards } from "../board.js";
+import { eventsSince } from "../core/stats.js";
+import { activeRuns } from "../board.js";
 import { lastDream, pendingDreams } from "../dreamer.js";
 import { listRecipes, recipeStats } from "../recipes/registry.js";
 import { installState } from "./install.js";
@@ -12,23 +12,26 @@ import { isRepo, lastCommitDate, remoteUrl } from "./sync.js";
 export function status(): string {
   if (!fs.existsSync(memHome())) return `No memory yet at ${memHome()}. Run: mem setup`;
   const cfg = loadConfig();
-  const notes = listNotes();
-  const by = (prefix: string) => notes.filter((n) => n.scope === prefix || n.scope.startsWith(prefix + "/")).length;
+  const db = freshIndex();
+  const total = (db.prepare("SELECT count(*) c FROM notes").get() as any).c;
+  const byScope = (db.prepare("SELECT scope, count(*) c FROM notes GROUP BY scope").all() as any[]);
+  const stale = (db.prepare("SELECT count(*) c FROM notes WHERE fresh < ?").get(Date.now() - 90 * DAY_MS) as any).c; // not used or updated in 90 days
+  db.close();
+  const notes = { length: total };
+  const by = (prefix: string) => byScope.filter((r) => r.scope === prefix || r.scope.startsWith(prefix + "/")).reduce((n, r) => n + r.c, 0);
   const recipes = listRecipes();
   const failing = recipes.filter((r) => recipeStats(r).last_ok === false);
   const week = eventsSince(new Date(Date.now() - 7 * DAY_MS).toISOString());
   const out = (o: string) => week.filter((e) => e.outcome === o && !String(e.id).includes("/recipes/")).length;
   const replays = week.filter((e) => String(e.id).includes("/recipes/") && e.outcome === "success").length;
-  const counts = currentCounts();
-  const stale = notes.filter((n) => { const last = counts.get(n.id)?.last || n.updated; return Date.now() - Date.parse(last) > 90 * DAY_MS; }).length;
   const st = installState();
   const dream = lastDream(), pending = pendingDreams();
 
   const lines = [
     `Memory: ${memHome()}`,
-    `  Notes        ${notes.length}   (global ${by("global")} · projects ${by("projects")} · apps ${by("apps")} · teams ${by("teams")})`,
+    `  Notes        ${notes.length}   (global ${by("global")} · projects ${by("projects")})`,
     `  Recipes      ${recipes.length}   (${recipes.length - failing.length} working · ${failing.length} failing)`,
-    `  Team boards  ${activeBoards().length} active${activeBoards().length ? " (" + activeBoards().join(", ") + ")" : ""}`,
+    `  Team runs    ${activeRuns().length} in progress${activeRuns().length ? " (" + activeRuns().join(", ") + ")" : ""}`,
     "",
     "Connected tools",
     ...(st.installs.length ? st.installs.map((e) => `  ✔ ${e.tool === "claude" ? "Claude Code" : "Cursor"}  (${e.scope === "user" ? "all projects" : e.dir})`) : ["  none (run mem setup)"]),

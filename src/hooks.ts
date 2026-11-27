@@ -1,0 +1,188 @@
+import fs from "node:fs";
+import path from "node:path";
+import { loadConfig } from "./core/config.js";
+import { overview, ranks } from "./core/memory.js";
+import { changesSince, freshIndex } from "./core/search-index.js";
+import { searchChain } from "./core/scope.js";
+import { DAY_MS, inHome } from "./core/paths.js";
+
+/**
+ * Claude Code hooks: Claude Code runs these itself, so memory use doesn't depend on the AI remembering a rule.
+ *   SessionStart / SubagentStart -> put the memory index into the agent's context (reading is guaranteed)
+ *   UserPromptSubmit             -> only changes that matter to what the session was shown (0 tokens otherwise)
+ *   Stop                         -> once per session, when real work is finished with no save, ask the agent to save what it learned
+ *                                   (not when it only paused to ask the user; sub-agents only if save_check_subagents)
+ * A hook must never break the session: every error ends in "no output".
+ */
+export interface HookInput {
+  hook_event_name?: string; cwd?: string; transcript_path?: string; agent_transcript_path?: string;
+  stop_hook_active?: boolean; agent_type?: string; last_assistant_message?: string; session_id?: string;
+}
+
+const WORK_TOOLS = new Set(["Write", "Edit", "NotebookEdit", "Bash", "Agent", "Task"]);
+const SAVE_CMD = /\bmem\s+(save|recipe\s+save|board\s+promote)\b/;
+
+const CHECK_TAG = "Memory check (agent-memory)";
+
+/** Reads a transcript:
+ *  work / saved: tool calls after the last real user prompt (whole transcript when not `sinceLastPrompt`);
+ *  asked: the memory check already ran in this transcript;
+ *  lastText: the agent's last words, to tell "finished" from "paused to ask the user". */
+export function scanTranscript(file: string | undefined, sinceLastPrompt: boolean) {
+  let work = 0, saved = false, asked = false, lastText = "";
+  if (!file || !fs.existsSync(file)) return { work, saved, asked, lastText };
+  for (const line of fs.readFileSync(file, "utf8").split("\n")) {
+    if (!line.trim()) continue;
+    if (line.includes(CHECK_TAG)) asked = true;
+    let m: any;
+    try { m = JSON.parse(line); } catch { continue; }
+    const content = m.message?.content;
+    if (m.type === "user") {
+      const isToolResult = Array.isArray(content) && content.some((b: any) => b?.type === "tool_result");
+      const isHookFeedback = typeof content === "string" && content.includes(CHECK_TAG);
+      if (sinceLastPrompt && !isToolResult && !m.isMeta && !isHookFeedback) { work = 0; saved = false; }
+      continue;
+    }
+    if (m.type !== "assistant" || !Array.isArray(content)) continue;
+    for (const b of content) {
+      if (b?.type === "text" && String(b.text ?? "").trim()) lastText = String(b.text);
+      if (b?.type !== "tool_use") continue;
+      const name = String(b.name ?? "");
+      if (/(^|__)(memory_save|recipe_save)$/.test(name) || (name === "Bash" && SAVE_CMD.test(String(b.input?.command ?? "")))) saved = true;
+      else if (WORK_TOOLS.has(name)) work++;
+    }
+  }
+  return { work, saved, asked, lastText };
+}
+
+/** The agent stopped to ask the user something (a checkpoint), so the work isn't finished yet. */
+export function asksUser(text: string): boolean {
+  const end = text.replace(/[\s*_`>)\]]+$/g, "");
+  return end.endsWith("?");
+}
+
+const SAVE_REASON = (subagent: boolean) =>
+  `${CHECK_TAG}, before you finish: if this work taught you something lasting that isn't saved yet ` +
+  "(a rule, constraint or preference the user stated, a project fact that isn't in the code, a lesson from a failure, or a decision with its reason), " +
+  "save it now with memory_save or `mem save --summary \"...\" --body \"...\"` (pass project_dir / --dir with the project folder if you worked outside the current folder). " +
+  "Use only agent-memory for this: writing memory or notes files yourself (for example a MEMORY.md or memory/ folder) doesn't count, and if you already did that, save the same items with `mem save` too. " +
+  "Describe the project, not where your copy of it sits: no folder paths of your working copy in notes. " +
+  "Don't save one-off task details. If there is nothing worth saving, don't save anything." +
+  (subagent ? " Then end with the same final report you were going to give, so the caller still gets it." : " Then finish.");
+
+// ---------- memory updates for an open session ----------
+const seenDir = () => inHome(".index", "sessions");
+const seenFile = (session: string) => path.join(seenDir(), `${session.replace(/[^\w-]/g, "_")}.json`);
+
+/** What this session has seen: when it last got memory (ms), the notes in its overview, and the lowest score shown there. */
+interface Seen { at: number; shown: string[]; minRank: number }
+function seenBy(session: string): Seen | null {
+  try {
+    const j = JSON.parse(fs.readFileSync(seenFile(session), "utf8"));
+    return Number(j.at) ? { at: Number(j.at), shown: Array.isArray(j.shown) ? j.shown : [], minRank: j.minRank ?? Infinity } : null;
+  } catch { return null; }
+}
+function markSeen(session: string | undefined, seen: Seen) {
+  if (!session) return;
+  try {
+    fs.mkdirSync(seenDir(), { recursive: true });
+    fs.writeFileSync(seenFile(session), JSON.stringify(seen));
+    // forget sessions untouched for a week
+    for (const f of fs.readdirSync(seenDir())) {
+      const p = path.join(seenDir(), f);
+      if (Date.now() - fs.statSync(p).mtimeMs > 7 * DAY_MS) fs.rmSync(p, { force: true });
+    }
+  } catch { /* never break the session */ }
+}
+
+const MARK: Record<string, string> = { new: "+ new    ", updated: "~ updated", deleted: "- deleted", wrong: "✗ wrong  " };
+
+/**
+ * What changed since the session last saw memory, but only what matters to it:
+ *   - notes in its overview that were edited, deleted or reported wrong (it may rely on the old version);
+ *   - new notes that score high enough to have been in its overview.
+ * Everything else is left out: a search always reads the current notes anyway. So this is never bigger than the overview,
+ * and usually empty.
+ */
+export function updates(cwd: string, seen: Seen): { text: string | null; shown: string[] } {
+  const scopes = searchChain(cwd);
+  const db = freshIndex(scopes);
+  const rows = changesSince(db, scopes, seen.at);
+  db.close();
+  const shown = new Set(seen.shown);
+  if (!rows.length) return { text: null, shown: [...shown] };
+  const last = new Map<string, { kind: string; summary: string; firstKind: string }>();
+  for (const r of rows) {
+    const prev = last.get(r.id);
+    last.set(r.id, { kind: r.kind, summary: r.summary, firstKind: prev?.firstKind ?? r.kind });
+  }
+  const score = ranks([...last.keys()].filter((id) => !shown.has(id)), cwd);
+  const items: string[] = [], extra: { id: string; line: string; score: number }[] = [];
+  for (const [id, c] of last) {
+    if (c.firstKind === "new" && c.kind === "deleted") continue; // came and went: nothing to tell
+    if (shown.has(id)) {                                    // in the overview: every change matters
+      items.push(`${MARK[c.kind] ?? c.kind} ${id}: ${c.summary.slice(0, 90)}`);
+      if (c.kind === "deleted") shown.delete(id);
+    } else if (c.kind !== "deleted" && c.kind !== "wrong" && (score.get(id) ?? 0) >= seen.minRank) {
+      extra.push({ id, line: `${c.firstKind === "new" ? MARK.new : MARK.updated} ${id}: ${c.summary.slice(0, 90)}`, score: score.get(id) ?? 0 });
+    }
+  }
+  // Notes that would now be in the overview: best first, never more lines than an overview has.
+  const room = Math.max(seen.shown.length, 10);
+  extra.sort((a, b) => b.score - a.score);
+  for (const e of extra.slice(0, room)) { items.push(e.line); shown.add(e.id); } // from here on it counts as shown
+  if (extra.length > room) items.push(`(+${extra.length - room} more new or changed notes: use recall)`);
+  if (!items.length) return { text: null, shown: [...shown] };
+  return { text: ["Memory changed since you last saw it (other notes are as before):", ...items].join("\n"), shown: [...shown] };
+}
+
+/** Returns the JSON to print, or null for "no output". */
+export function handleHook(input: HookInput): object | null {
+  const cfg = loadConfig().hooks;
+  const event = input.hook_event_name ?? "";
+  const cwd = input.cwd || process.cwd();
+
+  if (event === "SessionStart" || event === "SubagentStart") {
+    if (!cfg.context_on_start) return null;
+    const who = event === "SubagentStart"
+      ? "You are a sub-agent. Check memory for your step (memory_recall / `mem recall`), and save lasting lessons at the end of your step."
+      : "Check it before you work (memory_recall / `mem recall`), and save lasting rules, facts, lessons and decisions as you learn them.";
+    const how = "Save to this memory only through memory_save or the `mem save` command, never by writing memory files yourself.";
+    const o = overview(cwd);
+    if (event === "SessionStart") markSeen(input.session_id, { at: Date.now(), shown: o.shown, minRank: o.minRank }); // later prompts: only changes to these
+    return { hookSpecificOutput: { hookEventName: event, additionalContext: `Long-term memory (agent-memory), notes for ${cwd}:\n${o.text}\n${who} ${how}` } };
+  }
+
+  if (event === "UserPromptSubmit") {
+    if (!cfg.updates_on_prompt || !input.session_id) return null;
+    const seen = seenBy(input.session_id);
+    if (!seen) { markSeen(input.session_id, { at: Date.now(), shown: [], minRank: Infinity }); return null; } // a session we didn't start: start now
+    const { text, shown } = updates(cwd, seen);
+    markSeen(input.session_id, { at: Date.now(), shown, minRank: seen.minRank }); // after reading: what the index noticed meanwhile is told
+    return text ? { hookSpecificOutput: { hookEventName: event, additionalContext: text } } : null; // nothing that matters changed: 0 tokens
+  }
+
+  if (event === "Stop" || event === "SubagentStop") {
+    if (!cfg.save_check_on_stop || input.stop_hook_active) return null;
+    const subagent = event === "SubagentStop";
+    // sub-agents report to a lead, which saves the team's lessons at the end; checking each one only adds interruptions
+    if (subagent && !cfg.save_check_subagents) return null;
+    const { work, saved, asked, lastText } = scanTranscript(subagent ? input.agent_transcript_path : input.transcript_path, !subagent);
+    if (asked || saved || work < cfg.min_work_calls) return null; // at most once per session
+    const last = typeof input.last_assistant_message === "string" ? input.last_assistant_message : lastText;
+    if (asksUser(last)) return null; // paused at a checkpoint, not finished
+    return { decision: "block", reason: SAVE_REASON(subagent) };
+  }
+  return null;
+}
+
+export async function runHook(): Promise<void> {
+  try {
+    let raw = "";
+    for await (const chunk of process.stdin) raw += chunk;
+    const out = handleHook(raw.trim() ? JSON.parse(raw) : {});
+    if (out) process.stdout.write(JSON.stringify(out));
+  } catch {
+    // never block or break the user's session because of a memory problem
+  }
+}

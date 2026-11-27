@@ -34,13 +34,9 @@ That's it, and `mem` now works from any folder. `npm install` builds the tool an
 mem setup
 ```
 
-It asks three questions:
+It asks nothing. What it installs comes from [templates/memory.config.yaml](templates/memory.config.yaml): `setup:` (which tools, all projects or one folder, MCP, scheduling) and `sync:` (backup repo). Change those first if the defaults don't fit you, then run `mem setup`.
 
 ```
-? Which tools do you use? (claude, cursor, or both: claude,cursor) [claude,cursor]
-? Apply to all your projects (user) or only this folder (project)? [user]
-? Back up memory to a private git repo? Paste its URL, or leave empty for no backup []
-
 ✔ memory folder ready (/Users/you/.agent-memory)
 ✔ Claude Code connected (all projects)
 ✔ Cursor connected (all projects)
@@ -53,17 +49,27 @@ What it did:
 
 | Tool | "all projects" (user) | "only this folder" (project) |
 |---|---|---|
-| Claude Code | adds a memory block to `~/.claude/CLAUDE.md`, registers the MCP server for your user | adds the block to `./CLAUDE.md`, writes `./.mcp.json` |
+| Claude Code | adds a memory block to `~/.claude/CLAUDE.md`, registers the MCP server for your user, adds memory hooks to `~/.claude/settings.json` | adds the block to `./CLAUDE.md`, writes `./.mcp.json`, adds memory hooks to `./.claude/settings.json` |
 | Cursor | registers the MCP server in `~/.cursor/mcp.json` (rules: paste `mem instructions` into Cursor's User Rules) | writes `./.cursor/rules/agent-memory.mdc` and `./.cursor/mcp.json` |
 
 Your existing files are never overwritten. The tool adds one marked block (`<!-- agent-memory:start --> ... <!-- agent-memory:end -->`), and `mem uninstall` removes exactly that block. If a project has both `CLAUDE.md` and `AGENTS.md`, setup adds `@AGENTS.md` to `CLAUDE.md`, because otherwise Claude Code ignores `AGENTS.md`.
 
-Without questions (scripts, CI):
+**Memory hooks (Claude Code only).** Rules in `CLAUDE.md` are suggestions, and an AI busy with a long skill or task often skips them. So setup also adds hooks, which Claude Code runs itself:
+
+| When | What happens |
+|---|---|
+| A session or a sub-agent starts | The memory index for the current folder is added to its context, so it always sees what is known |
+| You send a message in an open session | Only changes that matter to what the session was shown: notes in its overview that were edited, deleted or reported wrong, and new notes that score high enough to be in it. Other changes are left out (a search always reads the current notes). Usually nothing is added, 0 tokens; it can never be more than the overview itself |
+| A session is about to finish real work (edits, commands or sub-agents) without having saved anything | It is asked once: "save any lasting rule, fact, lesson or decision now, or finish if there is nothing" |
+
+The save check runs at most once per session. It is skipped when the AI is only pausing to ask you something (its last message ends with a question), and for sub-agents, because the lead saves the team's lessons when the work ends (set `save_check_subagents: true` to check them too). The hooks never break a session if something goes wrong. Your own hooks in the same file are kept, and `mem uninstall` removes only ours. Turn them off in `templates/memory.config.yaml` (`hooks:`), then run `mem setup` again.
+
+Flags override the config for one run:
 
 ```bash
-mem setup --tools claude,cursor --scope user --yes
-mem setup --tools claude --scope project --yes               # only the current folder
-mem setup --sync git@github.com:you/my-memory.git --sync-mode auto --yes
+mem setup --tools claude --scope project                     # only Claude Code, only the current folder
+mem setup --no-mcp                                           # company blocks MCP
+mem setup --sync git@github.com:you/my-memory.git --sync-mode auto
 ```
 
 ### If your company blocks MCP (e.g. Cursor at work)
@@ -134,26 +140,43 @@ agent gets a browser task
 
 - **Repeat runs** replay the saved script, so the AI doesn't redo every step.
 - **Setup:** `--scope user`, or `--scope project` in the folder the workflow runs in. Don't use `--bare` or `--safe-mode`, because those skip `CLAUDE.md`.
-- **Optional:** set `MEM_APP=<workflow-name>` in the workflow's environment so its notes and recipes get their own drawer (`apps/<name>`).
+- **Recipes belong to the workflow's project** (`projects/<project>/recipes/`): its git repo, or without git its folder with a `package.json` / `pyproject.toml` / … (see below). With no project found, a recipe save is refused, never put in global by accident.
 - **Secrets** are stored as env variable **names** only. A script containing a secret value is refused.
 - **Goals that pay, delete or submit** are marked `side_effects`. Agents are told never to retry or repair them without asking.
 - **A workflow step without an AI agent** can use the same commands from its own code: `mem recipe find` → run → `mem recipe result`.
 
 ### A skill that spawns sub-agents (BA, Dev, QC, SRE, ...)
-Sub-agents read the same `CLAUDE.md` and memory tools, so notes and recipes work without changes. For the shared team board, the skill passes one line to each sub-agent:
+Sub-agents read the same `CLAUDE.md` and memory tools, so notes and recipes work without changes. A team run keeps everything in **its project's** memory, so a Python app's team never sees a Node app's runs:
 
 ```
-Team run: run-2026-11-26-a. Your role: qc.
+projects/<repo>/teams/<run-id>/          ← run folder: the team's files (brief, backlog, reports)
+projects/<repo>/teams/<run-id>/board/    ← board: one file per post, parallel roles never clash
 ```
-
-When the team is done, the orchestrator runs:
 
 ```bash
-mem board promote --run run-2026-11-26-a   # lasting decisions/lessons -> project memory
-mem board archive --run run-2026-11-26-a
+mem board path --run story-login-20261127      # the run folder (created if missing): pass it to every role
+mem board post --run story-login-20261127 --role dev --kind question --to po --title "Remember-me box?"
+mem board read --run story-login-20261127 --for po --status open
+mem board runs                                  # this project's runs
+mem board promote --run story-login-20261127    # at the end: decisions/lessons -> project notes
 ```
 
+Run folders are short-term: never searched as notes, not backed up except `report.md`, and removed after `teams.keep_days` (30) without changes. The run folder is outside your project, so allow it once in `~/.claude/settings.json` to avoid a permission prompt per file: `"permissions": { "additionalDirectories": ["~/.agent-memory"] }`.
+
 Sub-agents defined with their own `tools:` list must include the memory tools (`mcp__agent-memory__*`) or Bash.
+
+### Global or project, and other projects
+Only two drawers: `global` (true in every project) and `project` (the git repo you are in).
+- **Teach once, use everywhere:** the general part goes to global, the project's names and values to the project. `mem save --scope global` **refuses** text that names this project's things (names from its config files, namespaces, folder paths, IPs) and says how to split it; `--force` saves it anyway.
+- **Another project as a reference:** `mem projects` lists them; `mem recall "canary" --scope projects/<id>` looks at one.
+- **Nothing found here:** `mem recall` then shows matches from other projects, labeled, so the agent uses the idea and not their names.
+- **How the project is found** (nothing to set up):
+  1. `MEM_PROJECT`, if set
+  2. the git remote: `github.com/you/payments` → `projects/you-payments`, from any subfolder
+  3. a git repo without a remote: its top folder name
+  4. no git: the nearest folder (up to 4 levels up) with `package.json`, `pyproject.toml`, `requirements.txt`, `go.mod`, `Cargo.toml`, `pom.xml`, `build.gradle`, `Dockerfile`, `Makefile`, `Chart.yaml`, `CLAUDE.md` or `AGENTS.md`; named by `package.json` / `pyproject.toml`, else the folder name. Your home folder and home-level folders (`Desktop`, `Downloads`, `Documents`, `workspace`, …) never count
+  5. none of these: only global is shown, and project saves are refused with "pass `--dir <project>` or ask the user"
+- **Weekly cleanup** also proposes moving general project notes to global, and blocks global notes that name a project.
 
 ### Big documents (vector DB), later
 Add a provider to the config. Nothing else changes; memory is still checked first.
@@ -178,7 +201,7 @@ Agents then use `memory_ask` / `mem ask "<question>"`. For a self-signed ECK cer
 
 1. edit the file here in `templates/`
 2. `npm install`: updates the installed copy
-3. `mem setup` again with the same options as before (for example `mem setup --tools cursor --scope project --no-mcp --yes`)
+3. `mem setup` again with the same options as before (for example `mem setup --tools cursor --scope project --no-mcp`), or the same values in `setup:`
 
 | Edit in this repo | `mem setup` copies it to | |
 |---|---|---|
@@ -225,38 +248,46 @@ llm:
 ```
 ~/.agent-memory/                  ← the memory (copy it anywhere)
   memory.config.yaml  policy.md   ← copies of this repo's templates/ (overwritten by mem setup)
-  global/                         ← about you, true everywhere
-  projects/<owner-repo>/          ← per git project (detected automatically)
-  apps/<name>/                    ← per workflow (MEM_APP)
+  global/                         ← true in every project (about you, general how-to)
+  projects/<project>/             ← per project (git remote, or the project's own files)
+     <note>.md
      recipes/<task>/recipe.yaml + v1.mjs, v2.mjs ...
-  teams/<run>/board/              ← team boards (one file per post)
+     teams/<run>/  + board/       ← team runs: working files and board (short-term, not notes)
   stats/events.jsonl              ← usage log: helped / wrong / used (append-only)
   stats/summary.json              ← old usage folded into one line per note
   .index/  .dreams/  runs/        ← cache, cleanup proposals, run outputs (not synced)
 ```
 
 - **Notes** are small Markdown files with a header (`name`, `type`, `summary`, `tags`...). You can open and edit them; changes are picked up automatically.
-- **Search** uses a local SQLite full-text index that rebuilds itself when files change. Agents get an overview (`mem index`, about 500 tokens), then the top 5 summaries (`mem recall`, about 300 tokens), and open full notes only when needed.
+- **Search** uses a local SQLite full-text index (`.index/`, a cache: delete it and it is rebuilt). Agents get an overview (`mem index`, about 500 tokens), then the top 5 summaries (`mem recall`, about 300 tokens), and open full notes only when needed.
+- **It stays fast with millions of notes** (about 0.1 s per command measured with 200,000 notes; only the very first build reads every file):
+  - a command only checks and reads the drawers it needs (global + this project), never all of memory;
+  - notes mem writes itself update just their own row; a folder whose time didn't change is skipped;
+  - notes added or deleted by hand are seen at once; edited by hand, at once in drawers up to 5,000 notes, and by the weekly job or `mem reindex` in bigger ones;
+  - usage counts are read from where the log was last read, and each note's score is stored, so ranking reads a few hundred rows, not all.
 - **Ranking** = text match × note score × freshness. Note score starts at the note's confidence and moves with every "helped" or "wrong" report. Freshness halves every 30 days without use, but never reaches zero.
 - **Saving** refuses duplicates ("a similar note exists, update it instead"), missing required fields and secrets.
-- **Dreamer** (weekly): folds old usage lines into the summary, groups look-alike notes, and makes one AI call to propose merge/update/delete/create. The call is isolated and read-only: `claude -p` with no tools, no MCP and no CLAUDE.md, or `cursor-agent -p --mode ask` in an empty temporary folder. Code then checks the proposal:
+- **Memory is the source of truth.** New notes are saved only during work, by the agent (`memory_save` / `mem save`; the stop hook asks once if it forgot). Nothing reads your chat history.
+- **Dreamer** (weekly) works only on what is in memory: folds old usage lines into the summary, groups look-alike notes, flags problems, and makes one AI call to propose merge/update/delete (an update can also move a note between global and its project). It never creates notes. The call is isolated and read-only: `claude -p` with no tools, no MCP and no CLAUDE.md, or `cursor-agent -p --mode ask` in an empty temporary folder. Code then checks the proposal:
   - no secrets
   - required fields present
-  - new facts must quote something you actually typed
+  - no new content: a merge or update may only rework what the notes already say
+  - global notes don't name one project's things
   - no mass deletion
 
-  Nothing changes until you apply. Applying moves the scores of merged notes to the new note, rewrites `[[links]]`, and commits to git. It reads only the text you typed in recent Claude Code chats, never tool output, which is where injected instructions come from.
+  Nothing changes until you apply. Applying moves the scores of merged notes to the new note, rewrites `[[links]]`, and commits to git.
 - **Recipes** live in the usage log too, so `mem status` shows which ones work and which are failing.
 
 ## 7. Command reference
 
 ```
-mem setup [--tools claude,cursor] [--scope user|project] [--no-mcp] [--sync <url>] [--from <url>] [--yes]
+mem setup [--tools claude,cursor] [--scope user|project] [--no-mcp] [--sync <url>] [--from <url>]     (defaults: setup: and sync: in templates/memory.config.yaml)
 mem status | uninstall | sync | dream [show|apply|discard] | policy | instructions [--cli]
 mem index                                   overview for this folder
 mem recall "<query>" [--scope s] [--type t] [--k n] [--json]
 mem open <id>
-mem save --summary ".." [--body ..] [--type ..] [--scope global|project|app|team] [--name ..] [--tags a,b] [--field k=v] [--force]
+mem save --summary ".." [--body ..] [--type ..] [--scope global|project] [--name ..] [--tags a,b] [--field k=v] [--force]
+mem projects                                the projects memory knows (use --scope projects/<id> to look at one)
 mem feedback <id> success|fail
 mem forget <id>
 mem ask "<question>" [--mode auto|memory|knowledge|both]
@@ -265,11 +296,12 @@ mem recipe get <id>                         details of one recipe
 mem recipe save --goal ".." --script <file> [--runtime playwright|bash|python] [--url ..] [--check ".."] [--input k=v] [--secret k=ENV] [--side-effects]
 mem recipe result <id> success|fail [--note ".."]   report how running it went
 mem recipe list
+mem board path --run <id> | runs             a run's folder (created if missing) / this project's runs
 mem board post|reply|read|close|thread|promote|archive --run <id> [--role r] [--kind k] [--to r] [--title ..] [--body ..] [--for r] [--status open] [--since <id>]
 mem reindex | compact | mcp | cron dream|sync      (maintenance; normally automatic)
 ```
 
-`--check` is free text telling the runner how to verify success (e.g. "report.csv exists with a month,total header"). Environment: `MEM_HOME` (memory folder), `MEM_PROJECT`, `MEM_APP`, `MEM_TEAM`, `MEM_ROLE`.
+`--check` is free text telling the runner how to verify success (e.g. "report.csv exists with a month,total header"). Every command takes `--dir <folder>` to act for that folder's project. Environment: `MEM_HOME` (memory folder), `MEM_PROJECT` (override the project id, e.g. two apps in one repo).
 
 ## 8. Troubleshooting
 

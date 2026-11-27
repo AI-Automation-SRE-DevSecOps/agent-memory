@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import YAML from "yaml";
 import { loadConfig, setConfigValue, TEMPLATE_CONFIG } from "../core/config.js";
 import { PKG_DIR, inHome, memHome, nodePath, writeAtomic } from "../core/paths.js";
 import { reindex } from "../core/search-index.js";
@@ -11,7 +12,7 @@ import { DEFAULT_COMMAND } from "../llm.js";
 
 export type Tool = "claude" | "cursor";
 export type Scope = "user" | "project";
-interface Entry { tool: Tool; scope: Scope; dir: string; blocks: string[]; created: string[]; mcp: string; agentsImport?: string; cliOnly?: boolean }
+interface Entry { tool: Tool; scope: Scope; dir: string; blocks: string[]; created: string[]; mcp: string; agentsImport?: string; cliOnly?: boolean; hooks?: string }
 interface State { installs: Entry[]; jobs: string[]; sync?: { mode: "off" | "manual" | "auto"; remote?: string } }
 
 const MANAGED_YAML = "# Managed by `mem setup`: do not edit here.\n# Edit templates/memory.config.yaml in the agent-memory repo, then run `mem setup` again.\n\n";
@@ -28,7 +29,38 @@ let cliOnly = false;
 const instructions = (cli = cliOnly) =>
   fs.readFileSync(path.join(PKG_DIR, "templates", cli ? "instructions-cli.md" : "instructions.md"), "utf8").trim();
 const block = () => `${START}\n${instructions()}\n${END}`;
-const serverCmd = () => ({ command: nodePath(), args: [path.join(PKG_DIR, "dist", "cli.js"), "mcp"], env: { MEM_HOME: memHome() } });
+const customHome = () => (path.resolve(memHome()) === path.join(os.homedir(), ".agent-memory") ? undefined : memHome());
+const serverCmd = () => ({ command: nodePath(), args: [path.join(PKG_DIR, "dist", "cli.js"), "mcp"], env: customHome() ? { MEM_HOME: customHome()! } : ({} as Record<string, string>) });
+
+// ---------- Claude Code hooks: run by Claude Code itself, so memory is used even when the AI forgets the rules ----------
+const HOOK_TAG = "# agent-memory";
+const HOOK_EVENTS: [string, string | undefined][] = [["SessionStart", "startup|clear|compact"], ["SubagentStart", undefined], ["UserPromptSubmit", undefined], ["Stop", undefined], ["SubagentStop", undefined]];
+const q = (s: string) => `"${s.replace(/(["\\$`])/g, "\\$1")}"`;
+const hookCmd = () => {
+  const home = customHome();
+  return `${home ? `MEM_HOME="\${MEM_HOME:-${home}}" ` : ""}${q(nodePath())} ${q(path.join(PKG_DIR, "dist", "cli.js"))} hook ${HOOK_TAG}`;
+};
+const isOurs = (h: any) => typeof h?.command === "string" && h.command.endsWith(HOOK_TAG);
+function stripHooks(j: any) {
+  for (const ev of Object.keys(j.hooks ?? {})) {
+    j.hooks[ev] = (j.hooks[ev] as any[]).map((g) => ({ ...g, hooks: (g.hooks ?? []).filter((h: any) => !isOurs(h)) })).filter((g) => g.hooks.length);
+    if (!j.hooks[ev].length) delete j.hooks[ev];
+  }
+  if (j.hooks && !Object.keys(j.hooks).length) delete j.hooks;
+}
+function addHooks(file: string) {
+  return mergeJson(file, (j) => {
+    stripHooks(j);
+    j.hooks ??= {};
+    for (const [ev, matcher] of HOOK_EVENTS)
+      (j.hooks[ev] ??= []).push({ ...(matcher ? { matcher } : {}), hooks: [{ type: "command", command: hookCmd(), timeout: 15 }] });
+  });
+}
+function removeHooks(file: string, created: boolean) {
+  if (!fs.existsSync(file)) return;
+  mergeJson(file, stripHooks);
+  if (created && fs.readFileSync(file, "utf8").trim() === "{}") fs.rmSync(file);
+}
 
 // ---------- marked blocks: add or replace, never overwrite the rest of the file ----------
 function upsertBlock(file: string, prefix = ""): boolean {
@@ -67,8 +99,9 @@ function installClaude(scope: Scope, dir: string): { entry: Entry; notes: string
     else {
       spawnSync("claude", ["mcp", "remove", "--scope", "user", SERVER], { stdio: "ignore" });
       const s = serverCmd();
-      const r = spawnSync("claude", ["mcp", "add", "--scope", "user", SERVER, "-e", `MEM_HOME=${s.env.MEM_HOME}`, "--", s.command, ...s.args], { encoding: "utf8" });
-      if (r.error || r.status !== 0) notes.push(`Claude Code CLI not found or failed; add the MCP server yourself: claude mcp add --scope user ${SERVER} -e MEM_HOME=${s.env.MEM_HOME} -- ${s.command} ${s.args.join(" ")}`);
+      const envArgs = s.env.MEM_HOME ? ["-e", `MEM_HOME=${s.env.MEM_HOME}`] : [];
+      const r = spawnSync("claude", ["mcp", "add", "--scope", "user", SERVER, ...envArgs, "--", s.command, ...s.args], { encoding: "utf8" });
+      if (r.error || r.status !== 0) notes.push(`Claude Code CLI not found or failed; add the MCP server yourself: claude mcp add --scope user ${SERVER} ${envArgs.join(" ")} -- ${s.command} ${s.args.join(" ")}`);
       else e.mcp = "claude-user";
     }
   } else {
@@ -90,6 +123,10 @@ function installClaude(scope: Scope, dir: string): { entry: Entry; notes: string
       notes.push("Claude Code asks once to approve the project MCP server the first time you open this folder");
     }
   }
+  const settings = scope === "user" ? path.join(os.homedir(), ".claude", "settings.json") : path.join(dir, ".claude", "settings.json");
+  fs.mkdirSync(path.dirname(settings), { recursive: true });
+  if (addHooks(settings)) e.created.push(settings);
+  e.hooks = settings;
   return { entry: e, notes };
 }
 
@@ -138,12 +175,14 @@ export function setup(o: SetupOptions): string[] {
   // Notes, recipes, boards and stats are data and are never touched.
   writeAtomic(inHome("memory.config.yaml"), MANAGED_YAML + fs.readFileSync(TEMPLATE_CONFIG, "utf8"));
   writeAtomic(inHome("policy.md"), MANAGED_MD + fs.readFileSync(path.join(PKG_DIR, "templates", "policy.md"), "utf8"));
-  for (const d of ["global", "projects", "apps", "stats"]) fs.mkdirSync(inHome(d), { recursive: true });
+  for (const d of ["global", "projects", "stats"]) fs.mkdirSync(inHome(d), { recursive: true });
   ensureRepo();
   log.push(`memory folder ready (${memHome()}), settings copied from ${path.join(PKG_DIR, "templates")}`);
 
-  // Values chosen during setup (not in the template) are remembered per machine and put back.
-  const syncChoice = o.sync ?? state.sync;
+  // Backup: the --sync flag wins, then sync: in the template, then what an earlier setup on this machine chose.
+  const tplSync = (YAML.parse(fs.readFileSync(TEMPLATE_CONFIG, "utf8"))?.sync ?? {}) as { mode?: string; remote?: string };
+  const fromTemplate = tplSync.remote ? { mode: (String(tplSync.mode) === "off" ? "manual" : tplSync.mode) as "manual" | "auto", remote: tplSync.remote } : undefined;
+  const syncChoice = o.sync ?? fromTemplate ?? state.sync;
   if (syncChoice) {
     setConfigValue("sync.mode", syncChoice.mode);
     if (syncChoice.remote) { setConfigValue("sync.remote", syncChoice.remote); setRemote(syncChoice.remote); }
@@ -166,6 +205,7 @@ export function setup(o: SetupOptions): string[] {
     if (prev) { // re-running setup must not forget what the first run created
       entry.created = [...new Set([...prev.created, ...entry.created])];
       entry.agentsImport ??= prev.agentsImport;
+      entry.hooks ??= prev.hooks;
       if (cliOnly && prev.mcp) { // switched to --no-mcp: remove the old MCP entry
         if (prev.mcp === "claude-user") spawnSync("claude", ["mcp", "remove", "--scope", "user", SERVER], { stdio: "ignore" });
         else dropServer(prev.mcp);
@@ -203,9 +243,11 @@ export function uninstall(filter: { tools?: Tool[]; scope?: Scope } = {}): strin
       fs.writeFileSync(e.agentsImport, fs.readFileSync(e.agentsImport, "utf8").replace(/^@AGENTS\.md\n\n?/, ""));
     if (e.mcp === "claude-user") spawnSync("claude", ["mcp", "remove", "--scope", "user", SERVER], { stdio: "ignore" });
     else if (e.mcp) dropServer(e.mcp);
+    if (e.hooks) removeHooks(e.hooks, e.created.includes(e.hooks));
     for (const f of e.created) {
       if (!fs.existsSync(f)) continue;
       if (f.endsWith(".mdc")) fs.rmSync(f);
+      else if (f === e.hooks) continue; // handled by removeHooks
       else if (f.endsWith(".json") && Object.keys(JSON.parse(fs.readFileSync(f, "utf8")).mcpServers ?? {}).length === 0) fs.rmSync(f);
     }
     log.push(`${e.tool === "claude" ? "Claude Code" : "Cursor"} disconnected (${e.scope === "user" ? "all projects" : e.dir})`);

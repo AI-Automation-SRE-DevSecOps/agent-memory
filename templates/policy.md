@@ -5,6 +5,7 @@
 - Project facts that are not in the code: why a decision was made, constraints, deadlines
 - Lessons from mistakes: "X broke because Y, do Z instead"
 - Corrections the user gave you
+- Rules and constraints the user sets for how work must be done, even if today's code follows them: code shows what is, not the rule behind it
 - Working scripts for repeated tasks (as recipes)
 
 ## Don't save
@@ -19,6 +20,9 @@
 
 ## How to save
 - One fact per note, short, with a clear name
+- Describe the project, not where your copy of it sits: no folder paths of your working copy (the project can be copied or moved). Paths inside the project are fine
 - Search first. If a similar note exists, update it (same name) instead of creating a new one
 - If a note turns out wrong, fix it or forget it, and report `fail` feedback
-- Scope: `global` = true everywhere, `project` = this repo, `app` = this workflow
+- Scope: `global` = true in every project, `project` = this repo (the default). Ask "would this still be true in a different repo?"
+- Global notes have no project names, paths, namespaces or values. A note that mixes both is saved as two: the general part in global, the details in the project
+- Not in a git repo: there is no project. Pass the project folder, or ask the user which project it is for; don't fall back to global
