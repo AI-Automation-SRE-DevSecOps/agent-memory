@@ -342,6 +342,17 @@ test("the folder a session starts in: git or a project file makes it a project, 
   assert.equal(pre("Bash", { command: "mem project use hello-app" }, viaText), null, "reply to a question in chat");
   const named = tx("named.jsonl", [user("use project memory hello-app for this folder, then build it")]);
   assert.equal(pre("mcp__agent-memory__memory_project_use", { name: "hello-app" }, named), null, "the user named it themselves");
+  // started at the repo, then the agent cd's into a sub-folder with no git (e.g. design/): the session's start folder decides,
+  // so nothing is refused or asked, and project notes go to the repo's project
+  const design = path.join(s.repo, "design"); fs.mkdirSync(design);
+  hook({ hook_event_name: "SessionStart", session_id: "root", cwd: s.repo });
+  assert.equal(raw({ hook_event_name: "PreToolUse", session_id: "root", cwd: design, tool_name: "mcp__agent-memory__memory_save", tool_input: { summary: "x", scope: "project" } }), null);
+  assert.equal(raw({ hook_event_name: "PreToolUse", session_id: "root", cwd: design, tool_name: "Bash", tool_input: { command: 'mem save project "Brand colour is #4F46E5"' } }), null);
+  assert.equal(hook({ hook_event_name: "UserPromptSubmit", session_id: "root", cwd: design }), null, "no question for a session that started in a project");
+  assert.match(s.json(["save", "project", "Brand colour is #4F46E5"], { cwd: design }).id, /^projects\/you-demo-app\//);
+  // a session that started in the unanswered folder is still stopped, wherever it moves
+  hook({ hook_event_name: "SessionStart", session_id: "loose", cwd: app });
+  assert.equal(raw({ hook_event_name: "PreToolUse", session_id: "loose", cwd: s.repo, tool_name: "mcp__agent-memory__memory_save", tool_input: {} }).permissionDecision, "deny");
   // the user chooses a new one: remembered for the folder and its sub-folders, no question next time
   assert.match(s.run(["project", "use", "hello-app"], { cwd: app }).out, /"hello-app"/);
   assert.equal(pre("mcp__agent-memory__team_path", { run: "r1" }), null, "chosen: memory works");

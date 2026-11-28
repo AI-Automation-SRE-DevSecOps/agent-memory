@@ -107,12 +107,13 @@ const SAVE_REASON = (subagent: boolean, team: boolean) =>
 const seenDir = () => inHome(".index", "sessions");
 const seenFile = (session: string) => path.join(seenDir(), `${session.replace(/[^\w-]/g, "_")}.json`);
 
-/** What this session has seen: when it last got memory (ms), the notes in its overview, and the lowest score shown there. */
-interface Seen { at: number; shown: string[]; minRank: number; chain?: string[] }
+/** What this session has seen: when it last got memory (ms), the notes in its overview, the lowest score shown there,
+ *  its drawers, and the folder it started in (the rules about "which project" are about that folder, not where it is now). */
+interface Seen { at: number; shown: string[]; minRank: number; chain?: string[]; start?: string }
 function seenBy(session: string): Seen | null {
   try {
     const j = JSON.parse(fs.readFileSync(seenFile(session), "utf8"));
-    return Number(j.at) ? { at: Number(j.at), shown: Array.isArray(j.shown) ? j.shown : [], minRank: j.minRank ?? Infinity, chain: Array.isArray(j.chain) ? j.chain : undefined } : null;
+    return Number(j.at) ? { at: Number(j.at), shown: Array.isArray(j.shown) ? j.shown : [], minRank: j.minRank ?? Infinity, chain: Array.isArray(j.chain) ? j.chain : undefined, start: typeof j.start === "string" ? j.start : undefined } : null;
   } catch { return null; }
 }
 function markSeen(session: string | undefined, seen: Seen) {
@@ -169,11 +170,19 @@ export function updates(cwd: string, seen: Seen): { text: string | null; shown: 
   return { text: ["Memory changed since you last saw it (other notes are as before):", ...items].join("\n"), shown: [...shown] };
 }
 
+/** The folder the session started in. Claude Code reports the *current* folder, which moves when the agent runs `cd`,
+ *  so the start folder is kept from SessionStart; without a record (e.g. a resumed old session) the current one is used. */
+function startDir(input: HookInput, cwd: string): string {
+  return (input.session_id && seenBy(input.session_id)?.start) || cwd;
+}
+
 /** Returns the JSON to print, or null for "no output". */
 export function handleHook(input: HookInput): object | null {
   const cfg = loadConfig().hooks;
   const event = input.hook_event_name ?? "";
-  const cwd = input.cwd || process.cwd();
+  const here = input.cwd || process.cwd();
+  // SessionStart: here is the start folder. Later events: the folder the session started in.
+  const cwd = event === "SessionStart" ? here : startDir(input, here);
 
   if (event === "SessionStart" || event === "SubagentStart") {
     if (!cfg.context_on_start) return null;
@@ -189,7 +198,7 @@ export function handleHook(input: HookInput): object | null {
     const ask = start === "ask"
       ? "\n" + (event === "SessionStart" ? startQuestion(cwd, projectIds()) : "No project memory is chosen for this folder yet: save only global notes, report project lessons to the lead.")
       : "";
-    if (event === "SessionStart") markSeen(input.session_id, { at: Date.now(), shown: o.shown, minRank: o.minRank, chain }); // later prompts: only changes to these
+    if (event === "SessionStart") markSeen(input.session_id, { at: Date.now(), shown: o.shown, minRank: o.minRank, chain, start: cwd }); // later prompts: only changes to these
     return { hookSpecificOutput: { hookEventName: event, additionalContext: `Long-term memory (agent-memory), notes for ${cwd}:\n${o.text}\n${who} ${how}${ask}` } };
   }
 
@@ -199,16 +208,16 @@ export function handleHook(input: HookInput): object | null {
       return { hookSpecificOutput: { hookEventName: event, additionalContext: `Long-term memory (agent-memory): before you act on this message, ${startQuestion(cwd, projectIds())}` } };
     if (!cfg.updates_on_prompt || !input.session_id) return null;
     const seen = seenBy(input.session_id);
-    if (!seen) { markSeen(input.session_id, { at: Date.now(), shown: [], minRank: Infinity, chain: searchChain(cwd) }); return null; } // a session we didn't start: start now
+    if (!seen) { markSeen(input.session_id, { at: Date.now(), shown: [], minRank: Infinity, chain: searchChain(cwd), start: cwd }); return null; } // a session we didn't start: start now
     const chain = searchChain(cwd);
     if (seen.chain && seen.chain.join() !== chain.join()) {
       // The project changed since the session started (e.g. the user just chose one for this folder): show its overview once.
       const o = overview(cwd, undefined, chain);
-      markSeen(input.session_id, { at: Date.now(), shown: o.shown, minRank: o.minRank, chain });
+      markSeen(input.session_id, { at: Date.now(), shown: o.shown, minRank: o.minRank, chain, start: cwd });
       return { hookSpecificOutput: { hookEventName: event, additionalContext: `Long-term memory (agent-memory), project memory for this folder is now ${chain.join(" + ")}:\n${o.text}` } };
     }
     const { text, shown } = updates(cwd, seen);
-    markSeen(input.session_id, { at: Date.now(), shown, minRank: seen.minRank, chain }); // after reading: what the index noticed meanwhile is told
+    markSeen(input.session_id, { at: Date.now(), shown, minRank: seen.minRank, chain, start: cwd }); // after reading: what the index noticed meanwhile is told
     return text ? { hookSpecificOutput: { hookEventName: event, additionalContext: text } } : null; // nothing that matters changed: 0 tokens
   }
 
