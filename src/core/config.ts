@@ -26,8 +26,17 @@ export interface Config {
   hooks: { context_on_start: boolean; updates_on_prompt: boolean; save_check_on_stop: boolean; save_check_subagents: boolean; min_work_calls: number };
 }
 
-/** The repo's templates/ folder is the source of truth; setup copies it into the memory folder. */
-export const TEMPLATE_CONFIG = path.join(PKG_DIR, "templates", "memory.config.yaml");
+/** Your config: templates/memory.config.yaml in the repo (not in git; start from templates/memory.config.example.yaml).
+ *  It is the only config mem reads; setup copies it into the memory folder. MEM_CONFIG_TEMPLATE points elsewhere (tests). */
+export const TEMPLATE_CONFIG = process.env.MEM_CONFIG_TEMPLATE || path.join(PKG_DIR, "templates", "memory.config.yaml");
+
+/** The config file's text, or an error that says how to create it. */
+export function templateText(): string {
+  if (!fs.existsSync(TEMPLATE_CONFIG))
+    throw new Error(`no config at ${TEMPLATE_CONFIG}. Create it from the example: ` +
+      `cp templates/memory.config.example.yaml templates/memory.config.yaml (in the agent-memory repo), set your values, then npm install && mem setup`);
+  return fs.readFileSync(TEMPLATE_CONFIG, "utf8");
+}
 export const configFile = () => inHome("memory.config.yaml");
 
 function merge(base: any, over: any): any {
@@ -46,7 +55,7 @@ export function loadConfig(): Config {
   const mtime = fs.existsSync(file) ? fs.statSync(file).mtimeMs : 0;
   const key = `${file}:${mtime}`;
   if (cache?.key === key) return cache.cfg;
-  const defaults = YAML.parse(fs.readFileSync(TEMPLATE_CONFIG, "utf8"));
+  const defaults = YAML.parse(templateText());
   const user = mtime ? YAML.parse(fs.readFileSync(file, "utf8")) ?? {} : {};
   const cfg = merge(defaults, user) as Config;
   cfg.sync.mode = String(cfg.sync.mode) as Config["sync"]["mode"];
@@ -57,7 +66,7 @@ export function loadConfig(): Config {
 /** Change one dotted key in the user's config file, keeping its comments. */
 export function setConfigValue(dotted: string, value: unknown) {
   const file = configFile();
-  const doc = YAML.parseDocument(fs.existsSync(file) ? fs.readFileSync(file, "utf8") : fs.readFileSync(TEMPLATE_CONFIG, "utf8"));
+  const doc = YAML.parseDocument(fs.existsSync(file) ? fs.readFileSync(file, "utf8") : templateText());
   doc.setIn(dotted.split("."), value);
   fs.writeFileSync(file, doc.toString());
   cache = null;

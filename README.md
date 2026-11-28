@@ -19,14 +19,16 @@ Requirements: macOS or Linux, Node.js 20+, git. For the weekly cleanup, one AI c
 ```bash
 git clone git@github.com:AI-Automation-SRE-DevSecOps/agent-memory.git
 cd agent-memory
+cp templates/memory.config.example.yaml templates/memory.config.yaml   # your config: edit it, it is never pushed
 npm install
 ```
+
+`templates/memory.config.yaml` is **your** config and the only one mem reads. It is in `.gitignore`, so your values (for example your private backup repo) never reach git. `templates/memory.config.example.yaml` is only the example in git; copy it once, then change what you need. Without your config, mem stops and tells you to create it.
 
 That's it, and `mem` now works from any folder. `npm install` builds the tool and installs a **copy** of it globally (in npm's global folder, e.g. `/opt/homebrew/lib/node_modules/agent-memory`). So `mem`, Claude Code, Cursor and the scheduled job keep working even if you move or delete this repo folder.
 
 - Remove the command: `npm uninstall -g agent-memory` (run `mem uninstall` first to disconnect your tools).
 - If npm can't write to its global folder (permissions), fix that ([npm guide](https://docs.npmjs.com/resolving-eacces-permissions-errors-when-installing-packages-globally)), or use `AGENT_MEMORY_NO_GLOBAL=1 npm install` followed by `npm link`. With `npm link`, the repo must stay in place.
-- Without cloning: `npm install -g git+ssh://git@github.com/AI-Automation-SRE-DevSecOps/agent-memory.git`
 
 ## 2. Set up (one command)
 
@@ -34,7 +36,7 @@ That's it, and `mem` now works from any folder. `npm install` builds the tool an
 mem setup
 ```
 
-It asks nothing. What it installs comes from [templates/memory.config.yaml](templates/memory.config.yaml): `setup:` (which tools, all projects or one folder, MCP, scheduling) and `sync:` (backup repo). Change those first if the defaults don't fit you, then run `mem setup`.
+It asks nothing. What it installs comes from your `templates/memory.config.yaml` (made from [the example](templates/memory.config.example.yaml)): `setup:` (which tools, all projects or one folder, MCP, scheduling) and `sync:` (backup repo). Change those first if the defaults don't fit you, then run `mem setup`.
 
 ```
 ✔ memory folder ready (/Users/you/.agent-memory)
@@ -203,7 +205,7 @@ Agents then use `memory_ask` / `mem ask "<question>"`. For a self-signed ECK cer
 
 | Edit in this repo | `mem setup` copies it to | |
 |---|---|---|
-| `templates/memory.config.yaml` | `~/.agent-memory/memory.config.yaml` | settings |
+| `templates/memory.config.yaml` (yours, not in git) | `~/.agent-memory/memory.config.yaml` | settings |
 | `templates/policy.md` | `~/.agent-memory/policy.md` | what to save / not save / sensitive |
 | `templates/instructions.md` (`instructions-cli.md` with `--no-mcp`) | the memory block in `CLAUDE.md` and `.cursor/rules/agent-memory.mdc` | how the AI uses memory |
 

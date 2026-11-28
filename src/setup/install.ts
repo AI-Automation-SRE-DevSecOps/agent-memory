@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import YAML from "yaml";
-import { loadConfig, setConfigValue, TEMPLATE_CONFIG } from "../core/config.js";
+import { loadConfig, setConfigValue, templateText } from "../core/config.js";
 import { PKG_DIR, inHome, memHome, nodePath, writeAtomic } from "../core/paths.js";
 import { reindex } from "../core/search-index.js";
 import { installJob, removeJob } from "./schedule.js";
@@ -173,14 +173,14 @@ export function setup(o: SetupOptions): string[] {
 
   // Settings come from the repo's templates/ (source of truth): overwritten on every setup.
   // Notes, recipes, boards and stats are data and are never touched.
-  writeAtomic(inHome("memory.config.yaml"), MANAGED_YAML + fs.readFileSync(TEMPLATE_CONFIG, "utf8"));
+  writeAtomic(inHome("memory.config.yaml"), MANAGED_YAML + templateText());
   writeAtomic(inHome("policy.md"), MANAGED_MD + fs.readFileSync(path.join(PKG_DIR, "templates", "policy.md"), "utf8"));
   for (const d of ["global", "projects", "stats"]) fs.mkdirSync(inHome(d), { recursive: true });
   ensureRepo();
   log.push(`memory folder ready (${memHome()}), settings copied from ${path.join(PKG_DIR, "templates")}`);
 
   // Backup: the --sync flag wins, then sync: in the template, then what an earlier setup on this machine chose.
-  const tplSync = (YAML.parse(fs.readFileSync(TEMPLATE_CONFIG, "utf8"))?.sync ?? {}) as { mode?: string; remote?: string };
+  const tplSync = (YAML.parse(templateText())?.sync ?? {}) as { mode?: string; remote?: string };
   const fromTemplate = tplSync.remote ? { mode: (String(tplSync.mode) === "off" ? "manual" : tplSync.mode) as "manual" | "auto", remote: tplSync.remote } : undefined;
   const syncChoice = o.sync ?? fromTemplate ?? state.sync;
   if (syncChoice) {

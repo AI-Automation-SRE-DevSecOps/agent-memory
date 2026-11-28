@@ -10,6 +10,8 @@ import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 
 const CLI = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "dist", "cli.js");
+// Tests use the example config, never your own templates/memory.config.yaml.
+const EXAMPLE = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "templates", "memory.config.example.yaml");
 
 function sandbox() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "agent-memory-test-"));
@@ -17,7 +19,7 @@ function sandbox() {
   fs.mkdirSync(home); fs.mkdirSync(repo);
   execFileSync("git", ["init", "-q", repo]);
   execFileSync("git", ["-C", repo, "remote", "add", "origin", "git@github.com:you/demo-app.git"]);
-  const env = { ...process.env, HOME: home, MEM_HOME: mem, MEM_PROJECT: "", MEM_APP: "", MEM_TEAM: "", MEM_LLM_STUB: "" };
+  const env = { ...process.env, MEM_CONFIG_TEMPLATE: EXAMPLE, HOME: home, MEM_HOME: mem, MEM_PROJECT: "", MEM_APP: "", MEM_TEAM: "", MEM_LLM_STUB: "" };
   const run = (args, extra = {}) => {
     const r = spawnSync(process.execPath, [CLI, ...args], { cwd: extra.cwd ?? repo, env: { ...env, ...(extra.env ?? {}) }, encoding: "utf8" });
     if (!extra.allowFail && r.status !== 0) throw new Error(`mem ${args.join(" ")} failed (${r.status}):\n${r.stderr}\n${r.stdout}`);
