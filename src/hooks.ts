@@ -98,6 +98,8 @@ const SAVE_REASON = (subagent: boolean, team: boolean) =>
   SCOPE_RULE + " " +
   "Use only agent-memory for this: writing memory or notes files yourself (for example a MEMORY.md or memory/ folder) doesn't count, and if you already did that, save the same items with `mem save` too. " +
   "Describe the project, not where your copy of it sits: no folder paths of your working copy in notes. " +
+  "If a note turned out wrong (for example a command from memory failed), report it with memory_feedback / `mem feedback <id> fail` and save the corrected version under the same name. " +
+  "Save a command or setup fact only as the exact command that actually ran and worked here. " +
   "Don't save one-off task details. If there is nothing worth saving, don't save anything." +
   (subagent ? " Then end with the same final report you were going to give, so the caller still gets it." : " Then finish.");
 
@@ -176,8 +178,9 @@ export function handleHook(input: HookInput): object | null {
   if (event === "SessionStart" || event === "SubagentStart") {
     if (!cfg.context_on_start) return null;
     const who = event === "SubagentStart"
-      ? "You are a sub-agent. Check memory for your step (memory_recall / `mem recall`), and save lasting lessons at the end of your step."
-      : "Check it before you work (memory_recall / `mem recall`), and save lasting rules, facts, lessons and decisions as you learn them.";
+      ? "You are a sub-agent. Apply the notes above that fit your step, check memory for your step (memory_recall / `mem recall`), and save lasting lessons at the end of your step."
+      : "Before you plan, go through the notes above and apply the ones that fit this task (for example as a task or an acceptance criterion); " +
+        "check memory before you work (memory_recall / `mem recall`), and save lasting rules, facts, lessons and decisions as you learn them.";
     const how = "Save to this memory only through memory_save or the `mem save` command, never by writing memory files yourself. " + SCOPE_RULE;
     // The folder a session starts in is a project only if it has git or a project file itself, or the user chose one for it.
     const start = startProject(cwd);
@@ -244,7 +247,9 @@ export function memoryOp(tool: string, toolInput: Record<string, unknown> = {}):
     return { op: mcp[1].replace(/^memory_/, "") === "projects" ? "projects" : mcp[1] };
   }
   if (tool !== "Bash") return null;
-  const m = /(?:^|[;&|(\s])mem\s+([a-z]+)(?:\s+([a-z-]+))?(?:\s+([^\s;&|]+))?/.exec(String(toolInput.command ?? ""));
+  // `mem` only as the command itself: at the start, or after && || ; | $( or a new line (env settings like MEM_HOME=.. may come first).
+  // Not a word inside another command, e.g. `for d in test mem no-mem` or `cp -R test mem`.
+  const m = /(?:^|&&|\|\||[;|\n]|\$\()\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*mem\s+([a-z]+)(?:\s+([a-z-]+))?(?:\s+([^\s;&|]+))?/.exec(String(toolInput.command ?? ""));
   if (!m) return null;
   if (m[1] === "project" && m[2] === "use") return { op: "project use", choice: m[3] === "--none" || !m[3] ? "none" : m[3] };
   return { op: m[1] };

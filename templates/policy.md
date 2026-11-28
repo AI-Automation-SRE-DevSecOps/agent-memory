@@ -12,6 +12,7 @@
 - Anything already in the code, git history or docs
 - One-off details of the current task
 - Guesses. Only facts the user stated or you verified
+- A command or setup step you didn't run. Save the exact command that actually ran and worked here (e.g. `python3 -m unittest discover`, not `python -m ...` from habit)
 
 ## Sensitive: never store
 - Passwords, API keys, tokens, private keys

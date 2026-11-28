@@ -321,6 +321,11 @@ test("the folder a session starts in: git or a project file makes it a project, 
   assert.match(pre("Bash", { command: 'mem save --scope project "x"' }).permissionDecisionReason, /no project memory yet/);
   assert.equal(pre("mcp__agent-memory__memory_projects", {}), null, "listing projects is allowed");
   assert.equal(pre("Bash", { command: "ls -la" }), null, "other commands are not memory's business");
+  // "mem" only counts as the command itself, not as a word inside another command
+  assert.equal(pre("Bash", { command: "for d in test mem no-mem; do ls $d; done" }), null);
+  assert.equal(pre("Bash", { command: "cp -R test mem" }), null);
+  assert.equal(pre("Bash", { command: 'cd app && mem recall "port"' }).permissionDecision, "deny");
+  assert.equal(pre("Bash", { command: 'MEM_HOME=~/x mem save --scope project "y"' }).permissionDecision, "deny");
   const tx = (name, lines) => { const f = path.join(s.root, name); fs.writeFileSync(f, lines.map((l) => JSON.stringify(l)).join("\n")); return f; };
   const user = (content) => ({ type: "user", message: { role: "user", content } });
   const ai = (content) => ({ type: "assistant", message: { role: "assistant", content } });
@@ -538,7 +543,8 @@ test("Claude Code hooks: setup installs them next to the user's own hooks, they 
   s.run(["save", "--scope", "project", "--summary", "Use port 4000 for local servers", "--type", "fact"]);
   const sub = hook({ hook_event_name: "SubagentStart", cwd: s.repo, agent_type: "x" }).hookSpecificOutput;
   assert.equal(sub.hookEventName, "SubagentStart");
-  assert.match(sub.additionalContext, /port 4000[\s\S]*sub-agent[\s\S]*Every save picks a drawer/);
+  assert.match(sub.additionalContext, /port 4000[\s\S]*sub-agent\. Apply the notes above that fit your step[\s\S]*Every save picks a drawer/);
+  assert.match(hook({ hook_event_name: "SessionStart", cwd: s.repo }).hookSpecificOutput.additionalContext, /Before you plan, go through the notes above and apply the ones that fit/);
 
   // stop: real work without a save -> asked once; otherwise no output
   const tx = (name, lines) => { const f = path.join(s.root, name); fs.writeFileSync(f, lines.map((l) => JSON.stringify(l)).join("\n")); return f; };
@@ -547,7 +553,7 @@ test("Claude Code hooks: setup installs them next to the user's own hooks, they 
   const worked = tx("worked.jsonl", [user("build it"), tool("Write"), tool("Edit"), tool("Bash", { command: "node --test" })]);
   const stop = hook({ hook_event_name: "Stop", cwd: s.repo, transcript_path: worked, stop_hook_active: false });
   assert.equal(stop.decision, "block");
-  assert.match(stop.reason, /save it now/);
+  assert.match(stop.reason, /save it now[\s\S]*If a note turned out wrong[\s\S]*fail[\s\S]*same name[\s\S]*exact command that actually ran/);
   assert.equal(hook({ hook_event_name: "Stop", cwd: s.repo, transcript_path: worked, stop_hook_active: true }), null);
   const savedCli = tx("saved.jsonl", [user("build it"), tool("Write"), tool("Edit"), tool("Bash", { command: 'mem save --summary "x"' })]);
   assert.equal(hook({ hook_event_name: "Stop", transcript_path: savedCli }), null);
