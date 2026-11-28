@@ -53,7 +53,7 @@ POLICY:\n${policyText()}`,
   }, (a) => run(() => mem.save({ ...a, cwd: cwd(a.project_dir) })));
 
   s.registerTool("memory_project_use", {
-    description: "Choose the project memory for a folder that has no git and no project file (ask the user first): a new or existing project name, or none = global only. Remembered for that folder.",
+    description: "Choose the project memory for a folder that is not in a git repo and has no project file (ask the user first): a new or existing project name, or none = global only. Remembered for that folder.",
     inputSchema: { name: z.string().optional().describe("project name, new or existing; omit for global only"), project_dir: dirArg },
   }, (a) => run(() => { const id = chooseProject(cwd(a.project_dir), a.name ?? null); return id ? `this folder now uses project memory "${id}" (with global)` : "this folder now uses global memory only"; }));
 

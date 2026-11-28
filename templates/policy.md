@@ -26,4 +26,4 @@
 - If a note turns out wrong, fix it or forget it, and report `fail` feedback
 - Scope: every save picks one, there is no default. `global` = true in any repo (how a library, tool or practice works), `project` = only this project (its rules, design, names, values). Ask "would this still be true in a different repo?"
 - Global notes have no project names, paths, namespaces or values. A note that mixes both is saved as two: the general part in global, the details in the project
-- A folder with no git and no project file has no project until the user chooses one: ask them, don't fall back to global
+- A folder that is not in a git repo and has no project file has no project until the user chooses one: ask them, don't fall back to global

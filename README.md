@@ -60,7 +60,7 @@ Your existing files are never overwritten. The tool adds one marked block (`<!--
 
 | When | What happens |
 |---|---|
-| A session or a sub-agent starts | The memory index for the current folder is added to its context, so it always sees what is known, with the global-or-project rule. In a folder with no git and no project file, the session is told to ask you which project memory to use first |
+| A session or a sub-agent starts | The memory index for the current folder is added to its context, so it always sees what is known, with the global-or-project rule. In a folder that is not in a git repo and has no project file, the session is told to ask you which project memory to use first |
 | A folder has no project memory yet (no git, no project file, not chosen) | Enforced, not only asked: the question is added next to each of your messages, every memory call is refused until you answer, and choosing the project is refused unless it comes from your answer (to the AI's question, or you named it yourself). The AI can't pick one for you |
 | You send a message in an open session | Only changes that matter to what the session was shown: notes in its overview that were edited, deleted or reported wrong, and new notes that score high enough to be in it. Other changes are left out (a search always reads the current notes). Usually nothing is added, 0 tokens; it can never be more than the overview itself |
 | A session is about to finish real work (edits, commands or sub-agents) without having saved anything | It is asked once: "save any lasting rule, fact, lesson or decision now, or finish if there is nothing" |
@@ -171,12 +171,15 @@ Only two drawers: `global` (true in any repo) and `project` (the project you wor
 - **Teach once, use everywhere:** the general part goes to global, the project's names and values to the project. `mem save --scope global` **refuses** text that names this project's things (names from its config files, namespaces, folder paths, IPs other than local ones like `127.0.0.1`) and says how to split it; `--force` saves it anyway.
 - **Another project as a reference:** `mem projects` lists them; `mem recall "canary" --scope projects/<id>` looks at one.
 - **Nothing found here:** `mem recall` then shows matches from other projects, labeled, so the agent uses the idea and not their names.
-- **How the project is found** (nothing to set up):
+- **How the project is found** (nothing to set up), first match wins:
   1. `MEM_PROJECT`, if set
-  2. **the folder you start in**, if it has git or a project file itself: `.git`, `package.json`, `pyproject.toml`, `requirements.txt`, `setup.py`, `go.mod`, `Cargo.toml`, `pom.xml`, `build.gradle`, `Gemfile`, `composer.json`, `Dockerfile`, `Makefile`, `Chart.yaml`, `CLAUDE.md`, `AGENTS.md`, … Named by the git remote (`github.com/you/payments` → `projects/you-payments`), else `package.json` / `pyproject.toml`, else the folder name. A sub-folder of a repo with its own project file is its own project. Your home folder and home-level folders (`Desktop`, `Downloads`, `workspace`, …) never count
-  3. **a folder with neither** (for example an empty folder where an app is about to be made): the AI must ask you once, before other work (in Claude Code a hook refuses memory calls until you answer, and refuses a choice you didn't make): a new project memory for this folder, an existing one (the repo above is offered), or global only. The answer is kept for that folder and its sub-folders (`folders.json`, on this computer only; an answer for your home folder or a home-level folder such as `~/workspace` covers only that folder): `mem project use <name>` / `mem project use --none`; `mem project` shows what a folder uses and why
-  4. commands run from a sub-folder use the nearest folder above that is a project or was chosen
-  - the question and the memory block are about the folder a session **started** in: a session started in a repo that later works in a sub-folder without git (e.g. `design/`) is never asked, and its project notes go to the repo's project
+  2. your answer for this folder or a folder above it (`mem project use <name>`), if that folder is inside the repo found in 3, or there is no repo
+  3. the git remote of the repo you're in (`git remote -v`, origin first), **from any sub-folder**: `github.com/you/payments` → `projects/you-payments`. Nested repos: the nearest one wins (`vibingo/fe` with its own remote is its own project)
+  4. a git repo without a remote: the repo folder's name
+  5. the nearest folder with a manifest file: `package.json`, `pyproject.toml`, `requirements.txt`, `go.mod`, `Cargo.toml`, `pom.xml`, `build.gradle`, `*.csproj`, `Gemfile`, `composer.json`, `pubspec.yaml`, `*.tf`, `Chart.yaml`, `Dockerfile`, `Makefile`, … Named by `package.json` / `pyproject.toml` / `Cargo.toml` / `go.mod`, else the folder name
+  6. none of these: the AI must ask you once, before other work (in Claude Code a hook refuses memory calls until you answer, and refuses a choice you didn't make): a new project memory for this folder, an existing one, or global only. The answer is kept for that folder and its sub-folders (`folders.json`, on this computer only; an answer for your home folder or a home-level folder such as `~/workspace` covers only that folder). `mem project` shows what a folder uses and why
+  - Inside a repo, git comes before manifest files: a sub-folder with its own `package.json` is still the repo's project, unless you choose otherwise for it with `mem project use`. Your home folder is never a git project, even if it is a repo.
+  - The question and the memory block are about the folder a session **started** in: a session started in a repo that later works in a sub-folder (e.g. `design/`) is never asked, and its project notes go to the repo's project
 - **Weekly cleanup** also proposes moving general project notes to global, and blocks global notes that name a project.
 
 ### Big documents (vector DB), later

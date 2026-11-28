@@ -12,11 +12,13 @@ const git = (cwd: string, ...args: string[]) => {
   }
 };
 
-/** Files that make a folder a project (any language). Not .claude/ or .cursor/:
+/** Manifest files that make a folder a project (any language). Not .claude/ or .cursor/:
  *  tools create those by themselves in any folder you work in (e.g. .claude/settings.local.json). */
-const ROOT_MARKERS = [".git", "package.json", "pyproject.toml", "requirements.txt", "setup.py", "go.mod", "Cargo.toml", "pom.xml",
-  "build.gradle", "build.gradle.kts", "Gemfile", "composer.json", "mix.exs", "Package.swift", "pubspec.yaml", "Dockerfile", "Makefile",
-  "Chart.yaml", "CLAUDE.md", "AGENTS.md"];
+const MANIFESTS = new Set(["package.json", "deno.json", "pyproject.toml", "requirements.txt", "setup.py", "setup.cfg", "Pipfile", "go.mod",
+  "Cargo.toml", "pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "build.sbt", "Gemfile", "composer.json", "mix.exs",
+  "Package.swift", "Podfile", "pubspec.yaml", "CMakeLists.txt", "Makefile", "stack.yaml", "project.clj", "deps.edn", "DESCRIPTION",
+  "Dockerfile", "docker-compose.yml", "compose.yaml", "Chart.yaml", "serverless.yml", "CLAUDE.md", "AGENTS.md"]);
+const MANIFEST_EXT = /\.(csproj|fsproj|vbproj|sln|tf|cabal|gemspec|nimble)$/;
 
 /** Real path, so /var and /private/var (macOS links) compare equal. */
 export const real = (p: string) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
@@ -29,25 +31,47 @@ function neverProject(dir: string): boolean {
   return plain.some((p) => real(p) === dir);
 }
 
-/** Does this folder itself (not a parent) have git or a project file? */
-const isProjectFolder = (dir: string) => !neverProject(dir) && ROOT_MARKERS.some((m) => fs.existsSync(path.join(dir, m)));
+/** Owner-repo from a git remote URL (git@github.com:owner/repo.git, https://host/owner/repo). */
+const remoteId = (url: string) => {
+  const m = url.trim().replace(/\.git$/, "").match(/[:/]([^/:]+)\/([^/]+)$/);
+  return m ? slug(`${m[1]}-${m[2]}`) : null;
+};
 
-/** Project id of a folder that has git or a project file: owner-repo from its git remote, else the name in
- *  package.json / pyproject.toml, else the folder name. Same project on two computers gives the same id. */
-function idOf(dir: string): string {
-  if (fs.existsSync(path.join(dir, ".git"))) {
-    const remote = git(dir, "remote", "get-url", "origin");
-    const m = remote.replace(/\.git$/, "").match(/[:/]([^/:]+)\/([^/]+)$/);
-    if (m) return slug(`${m[1]}-${m[2]}`);
+/** Steps 1-2: the git repo this folder is in (git finds it from any sub-folder; the nearest repo wins for nested repos).
+ *  1. `git remote -v` (origin first) -> owner-repo.  2. a git repo without a remote -> the repo folder's name.
+ *  If the git command can't run, a .git entry in this folder or above is used instead. Home and home-level folders never count. */
+function gitProject(dir: string): Found | null {
+  let top = git(dir, "rev-parse", "--show-toplevel");
+  if (!top) { // git missing or not a repo: look for a .git entry ourselves
+    for (let d = dir; ; d = path.dirname(d)) {
+      if (fs.existsSync(path.join(d, ".git"))) { top = d; break; }
+      if (d === path.dirname(d) || d === real(os.homedir())) break;
+    }
   }
+  if (!top || neverProject(real(top))) return null;
+  const remotes = git(dir, "remote", "-v").split("\n").filter(Boolean);
+  const pick = remotes.find((r) => r.startsWith("origin\t")) ?? remotes[0];
+  const id = (pick && remoteId(pick.split(/\s+/)[1] ?? "")) || slug(path.basename(top));
+  return { id, root: real(top), how: "folder" };
+}
+
+/** Step 3: a manifest file in this exact folder? */
+function hasManifest(dir: string): boolean {
+  if (neverProject(dir)) return false;
+  try { return fs.readdirSync(dir).some((f) => MANIFESTS.has(f) || MANIFEST_EXT.test(f)); } catch { return false; }
+}
+
+/** Name of a manifest project: its declared name (package.json, pyproject.toml, Cargo.toml, go.mod), else the folder name. */
+function manifestId(dir: string): string {
+  const read = (f: string) => { try { return fs.readFileSync(path.join(dir, f), "utf8"); } catch { return ""; } };
   try {
-    const n = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8")).name;
+    const n = JSON.parse(read("package.json") || "{}").name;
     if (typeof n === "string" && n.trim()) return slug(n.replace(/^@[^/]+\//, ""));
-  } catch { /* none */ }
-  try {
-    const m = /^\s*name\s*=\s*["']([^"']+)/m.exec(fs.readFileSync(path.join(dir, "pyproject.toml"), "utf8"));
-    if (m) return slug(m[1]);
-  } catch { /* none */ }
+  } catch { /* not json */ }
+  const toml = /^\s*name\s*=\s*["']([^"']+)/m.exec(read("pyproject.toml")) ?? /^\s*name\s*=\s*["']([^"']+)/m.exec(read("Cargo.toml"));
+  if (toml) return slug(toml[1]);
+  const mod = /^module\s+(\S+)/m.exec(read("go.mod"));
+  if (mod) return slug(mod[1].split("/").pop()!);
   return slug(path.basename(dir));
 }
 
@@ -72,54 +96,52 @@ export function chooseProject(dir: string, project: string | null): string | nul
 export interface Found { id: string | null; root: string; how: "env" | "chosen" | "folder" }
 
 /**
- * Which project a folder belongs to. Looks at the folder, then its parents (commands are often run from a sub-folder):
- * the first folder that the user chose a project for, or that has git or a project file itself, decides.
- * MEM_PROJECT overrides everything. null = no project (global only).
+ * Which project a folder belongs to, in this order:
+ *   0. MEM_PROJECT (always wins), then a project the user chose for this folder or a folder above it (`mem project use`)
+ *   1. the git remote of the repo the folder is in (`git remote -v`), from any sub-folder
+ *   2. a git repo without a remote: the repo folder's name
+ *   3. the nearest folder (this one or above) with a manifest file: package.json, pyproject.toml, go.mod, *.csproj, ...
+ *   null = none of these (the user is asked when a session starts here).
  */
 export function findProject(cwd = process.cwd()): Found | null {
   if (process.env.MEM_PROJECT) return { id: slug(process.env.MEM_PROJECT), root: real(cwd), how: "env" };
   const picks = chosen();
   const home = real(os.homedir());
-  let dir = real(cwd);
-  const start = dir;
-  for (;;) {
-    // A choice covers its sub-folders, except one made for home or a home-level folder (~/workspace, ~/Desktop ...): that covers only itself.
-    if (dir in picks && (dir === start || !neverProject(dir))) return { id: picks[dir] || null, root: dir, how: "chosen" };
-    if (dir === home) return null; // never look above home
-    if (isProjectFolder(dir)) return { id: idOf(dir), root: dir, how: "folder" };
-    const up = path.dirname(dir);
-    if (up === dir) return null;
-    dir = up;
+  const start = real(cwd);
+  // 0. the user's own answer for this folder or the nearest folder above (a home-level folder's answer covers only itself)
+  let pick: Found | null = null;
+  for (let dir = start; ; dir = path.dirname(dir)) {
+    if (dir in picks && (dir === start || !neverProject(dir))) { pick = { id: picks[dir] || null, root: dir, how: "chosen" }; break; }
+    if (dir === home || dir === path.dirname(dir)) break;
+  }
+  // 1-2. git. The closer one wins: an answer given for a folder inside the repo (e.g. a new app in an empty folder of it)
+  // beats the repo; an answer for a folder around the repo (e.g. ~/workspace/org) doesn't.
+  const g = gitProject(start);
+  if (pick && (!g || pick.root.length >= g.root.length)) return pick;
+  if (g) return g;
+  if (pick) return pick;
+  // 3. manifest files
+  for (let dir = start; ; dir = path.dirname(dir)) {
+    if (dir === home || dir === path.dirname(dir)) return null;
+    if (hasManifest(dir)) return { id: manifestId(dir), root: dir, how: "folder" };
   }
 }
 
-/**
- * The folder a session starts in decides by itself: it is a project if it has git or a project file, or the user chose one for it.
- * Otherwise the user is asked (see `startQuestion`). Returns null when the user has to be asked.
- */
+/** 4. A session that starts where none of the steps find a project asks the user (see `startQuestion`). */
 export function startProject(cwd: string): Found | null | "ask" {
-  if (process.env.MEM_PROJECT) return findProject(cwd);
-  const dir = real(cwd);
-  const picks = chosen();
-  if (dir in picks) return { id: picks[dir] || null, root: dir, how: "chosen" };
-  if (isProjectFolder(dir)) return { id: idOf(dir), root: dir, how: "folder" };
-  // A parent the user already chose for (e.g. "global only" for a whole folder tree) also counts; home-level choices don't (see findProject).
-  const f = findProject(cwd);
-  if (f?.how === "chosen") return f;
-  return "ask";
+  return findProject(cwd) ?? "ask";
 }
 
 /** What the session is told when it starts in a folder that is not a project yet. */
 export function startQuestion(cwd: string, existing: string[]): string {
   const dir = real(cwd);
-  const above = findProject(path.dirname(dir));
   const suggest = slug(path.basename(dir));
   const options = [
     `1. New memory for this folder (name "${suggest}", or one the user types)`,
-    `2. Use an existing project${above?.id ? ` (the one above this folder: "${above.id}")` : ""}${existing.length ? `; existing: ${existing.slice(0, 8).join(", ")}` : ""}`,
+    `2. Use an existing project${existing.length ? `; existing: ${existing.slice(0, 8).join(", ")}` : ""}`,
     "3. None: global memory only",
   ];
-  return `This folder (${dir}) has no git and no project file, so it has no project memory yet. ` +
+  return `This folder (${dir}) is not in a git repo and has no project file (package.json, pyproject.toml, ...), so it has no project memory yet. ` +
     "Before any other work, ask the user (AskUserQuestion) which project memory to use here; don't choose for them:\n" + options.join("\n") +
     "\nThen record their answer once: `mem project use <name>` (new or existing) or `mem project use --none` " +
     "(MCP: memory_project_use). It is remembered for this folder, so the user is not asked again. " +

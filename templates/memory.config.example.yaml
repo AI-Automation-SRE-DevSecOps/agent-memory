@@ -8,8 +8,9 @@ setup:
   schedule: true # schedule the weekly cleanup (and the daily sync when sync.mode is auto)
 
 # Drawers notes live in: "global" = true in any repo, "project" = the project you work in. Every save picks one (the AI decides from the note).
-# The project: the folder you start in, if it has git or a project file (package.json, pyproject.toml, go.mod, Dockerfile, ...).
-# A folder with neither: the AI asks you once which project memory to use (new, existing, or global only) and memory remembers it.
+# The project: MEM_PROJECT, else your answer for the folder, else the git repo you're in (its remote, from any sub-folder),
+# else the nearest folder with a manifest file (package.json, pyproject.toml, go.mod, ...).
+# None of these: the AI asks you once which project memory to use (new, existing, or global only) and memory remembers it.
 scopes: [global, project]
 
 # Team runs (several agents on one task): their working files go in projects/<project>/teams/<run>/.

@@ -298,7 +298,7 @@ test("team runs live inside their project, are not notes, and other projects can
   assert.match(ignore, /projects\/\*\/teams\/\*\/\*/); assert.match(ignore, /!projects\/\*\/teams\/\*\/report\.md/); assert.match(ignore, /folders\.json/);
 });
 
-test("the folder a session starts in: git or a project file makes it a project, otherwise the user is asked once", () => {
+test("which project: MEM_PROJECT, your answer, git remote (from any sub-folder), git repo, manifest file; otherwise asked once", () => {
   const s = sandbox();
   s.run(["setup", "--tools", "claude", "--scope", "project", "--no-mcp", "--no-schedule", "--yes"]);
   const hook = (input) => {
@@ -309,10 +309,18 @@ test("the folder a session starts in: git or a project file makes it a project, 
   // the repo folder itself: its project, no question
   const atRepo = hook({ hook_event_name: "SessionStart", session_id: "r", cwd: s.repo });
   assert.match(atRepo, /Fridays/); assert.doesNotMatch(atRepo, /ask the user/);
-  // an empty folder inside the repo: not a project by itself -> asked, the repo above is offered, its notes are not loaded
-  const app = path.join(s.repo, "test"); fs.mkdirSync(app);
+  // a sub-folder of the repo, even empty and without .git or a manifest: git knows the repo from any sub-folder -> the repo's project
+  const inside = path.join(s.repo, "design", "icons"); fs.mkdirSync(inside, { recursive: true });
+  const atInside = hook({ hook_event_name: "SessionStart", session_id: "i", cwd: inside });
+  assert.match(atInside, /Fridays/); assert.doesNotMatch(atInside, /ask the user/);
+  assert.match(s.run(["project"], { cwd: inside }).out, /project "you-demo-app" \(found from git/);
+  // a git repo without a remote: the repo folder's name
+  const local = path.join(s.root, "local-tool"); fs.mkdirSync(path.join(local, "lib"), { recursive: true }); execFileSync("git", ["init", "-q", local]);
+  assert.match(s.run(["project"], { cwd: path.join(local, "lib") }).out, /project "local-tool"/);
+  // a folder outside any repo, with no manifest: asked, its notes are not loaded
+  const app = path.join(s.root, "test"); fs.mkdirSync(app);
   const asked = hook({ hook_event_name: "SessionStart", session_id: "a", cwd: app });
-  assert.match(asked, /no project memory yet[\s\S]*ask the user[\s\S]*New memory for this folder \(name "test"[\s\S]*"you-demo-app"[\s\S]*global memory only[\s\S]*mem project use/);
+  assert.match(asked, /no project memory yet[\s\S]*ask the user[\s\S]*New memory for this folder \(name "test"[\s\S]*existing: you-demo-app[\s\S]*global memory only[\s\S]*mem project use/);
   assert.doesNotMatch(asked, /Fridays/);
   assert.match(hook({ hook_event_name: "SubagentStart", cwd: app }), /No project memory is chosen[\s\S]*save only global/);
   // enforced, not only asked: the question sits next to each message, memory calls are refused, and the AI can't choose by itself
@@ -344,7 +352,7 @@ test("the folder a session starts in: git or a project file makes it a project, 
   assert.equal(pre("mcp__agent-memory__memory_project_use", { name: "hello-app" }, named), null, "the user named it themselves");
   // started at the repo, then the agent cd's into a sub-folder with no git (e.g. design/): the session's start folder decides,
   // so nothing is refused or asked, and project notes go to the repo's project
-  const design = path.join(s.repo, "design"); fs.mkdirSync(design);
+  const design = path.join(s.repo, "design"); fs.mkdirSync(design, { recursive: true });
   hook({ hook_event_name: "SessionStart", session_id: "root", cwd: s.repo });
   assert.equal(raw({ hook_event_name: "PreToolUse", session_id: "root", cwd: design, tool_name: "mcp__agent-memory__memory_save", tool_input: { summary: "x", scope: "project" } }), null);
   assert.equal(raw({ hook_event_name: "PreToolUse", session_id: "root", cwd: design, tool_name: "Bash", tool_input: { command: 'mem save project "Brand colour is #4F46E5"' } }), null);
@@ -375,10 +383,18 @@ test("the folder a session starts in: git or a project file makes it a project, 
   const under = path.join(s.home, "notes-dir"); fs.mkdirSync(under);
   assert.match(hook({ hook_event_name: "SessionStart", session_id: "h", cwd: under }), /ask the user/, "a folder under home is still asked");
   assert.match(s.run(["project"], { cwd: under }).out, /no project/);
-  // a sub-folder with its own project file inside a repo is its own project
+  // inside a repo, git comes before manifest files: a sub-folder with its own pyproject.toml is still the repo's project
   const py = path.join(s.repo, "svc"); fs.mkdirSync(py); fs.writeFileSync(path.join(py, "pyproject.toml"), '[project]\nname = "hello-world-python"\n');
-  assert.match(s.run(["project"], { cwd: py }).out, /project "hello-world-python" \(found from git \/ project file/);
-  assert.doesNotMatch(hook({ hook_event_name: "SessionStart", session_id: "e", cwd: py }), /ask the user|Fridays/);
+  assert.match(s.run(["project"], { cwd: py }).out, /project "you-demo-app" \(found from git/);
+  // ... unless you choose otherwise for it: your answer for a folder inside the repo beats the repo
+  s.run(["project", "use", "hello-world-python"], { cwd: py });
+  assert.match(s.run(["project"], { cwd: py }).out, /project "hello-world-python" \(chosen/);
+  // a nested repo with its own remote is its own project (the nearest repo wins)
+  const fe = path.join(s.repo, "fe"); fs.mkdirSync(fe); execFileSync("git", ["init", "-q", fe]); execFileSync("git", ["-C", fe, "remote", "add", "origin", "git@github.com:you/demo-fe.git"]);
+  assert.match(s.run(["project"], { cwd: fe }).out, /project "you-demo-fe"/);
+  // an answer for a folder around a repo doesn't override the repo
+  s.run(["project", "use", "whole-org"], { cwd: s.root });
+  assert.match(s.run(["project"], { cwd: s.repo }).out, /project "you-demo-app"/);
 });
 
 test("project without git: found from its project files, by declared name; home-level folders never count", () => {
