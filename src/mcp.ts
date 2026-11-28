@@ -26,10 +26,18 @@ export async function startMcp() {
     inputSchema: { query: z.string(), scope: z.string().optional(), type: z.string().optional(), k: z.number().int().optional(), project_dir: dirArg },
   }, (a) => run(() => mem.formatHits(mem.recall(a.query, { cwd: cwd(a.project_dir), scope: a.scope, type: a.type, k: a.k }))));
 
+  // A note can be named as id, name or query: agents mix these up (recall takes "query"), so all three are accepted.
+  const noteRef = { id: z.string().optional().describe("note id or name, from memory_recall"), name: z.string().optional(), query: z.string().optional() };
+  const refOf = (a: { id?: string; name?: string; query?: string }) => {
+    const r = (a.id ?? a.name ?? a.query ?? "").trim();
+    if (!r) throw new Error("give the note's id (or name), as shown by memory_recall");
+    return r;
+  };
+
   s.registerTool("memory_open", {
     description: "Full text of one note by id or name (from memory_recall).",
-    inputSchema: { id: z.string(), project_dir: dirArg },
-  }, (a) => run(() => { const r = mem.open(a.id, cwd(a.project_dir)); if (!r) throw new Error("not found"); return (r.note ? r.note + "\n\n" : "") + r.text; }));
+    inputSchema: { ...noteRef, project_dir: dirArg },
+  }, (a) => run(() => { const r = mem.open(refOf(a), cwd(a.project_dir)); if (!r) throw new Error("not found"); return (r.note ? r.note + "\n\n" : "") + r.text; }));
 
   s.registerTool("memory_save", {
     description: `Save one lasting fact, lesson or decision. If a similar note exists you get "similar_exists": save again with that note's name to update it, instead of creating a duplicate.
@@ -56,13 +64,13 @@ POLICY:\n${policyText()}`,
 
   s.registerTool("memory_feedback", {
     description: "Report whether a note helped (success) or was wrong (fail). This is how memory learns which notes to trust.",
-    inputSchema: { id: z.string(), outcome: z.enum(["success", "fail"]), project_dir: dirArg },
-  }, (a) => run(() => mem.feedback(a.id, a.outcome, cwd(a.project_dir))));
+    inputSchema: { ...noteRef, outcome: z.enum(["success", "fail"]), project_dir: dirArg },
+  }, (a) => run(() => mem.feedback(refOf(a), a.outcome, cwd(a.project_dir))));
 
   s.registerTool("memory_forget", {
     description: "Delete a note that is wrong or obsolete.",
-    inputSchema: { id: z.string(), project_dir: dirArg },
-  }, (a) => run(() => mem.forget(a.id, cwd(a.project_dir))));
+    inputSchema: { ...noteRef, project_dir: dirArg },
+  }, (a) => run(() => mem.forget(refOf(a), cwd(a.project_dir))));
 
   s.registerTool("memory_ask", {
     description: "Search memory first, and large documents (vector DB) when the question is about document content or memory has no good match.",

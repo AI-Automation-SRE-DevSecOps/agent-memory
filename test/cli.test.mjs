@@ -484,6 +484,14 @@ test("MCP server: tools listed, save and recall through MCP, same notes as the C
     assert.ok(names.includes(n), n);
   const saved = await client.callTool({ name: "memory_save", arguments: { summary: "Tests run with vitest in watch mode", scope: "project", project_dir: s.repo } });
   assert.match(saved.content[0].text, /created/);
+  // a note can be named as id, name or query (agents mix them up)
+  const savedId = JSON.parse(saved.content[0].text).id;
+  for (const key of ["id", "name", "query"]) {
+    const o = await client.callTool({ name: "memory_open", arguments: { [key]: savedId, project_dir: s.repo } });
+    assert.ok(!o.isError, key); assert.match(o.content[0].text, /vitest/);
+  }
+  assert.ok(!(await client.callTool({ name: "memory_feedback", arguments: { query: savedId, outcome: "success", project_dir: s.repo } })).isError);
+  assert.equal((await client.callTool({ name: "memory_open", arguments: { project_dir: s.repo } })).isError, true, "no note named: a clear error");
   const noScope = await client.callTool({ name: "memory_save", arguments: { summary: "Tests run with vitest", project_dir: s.repo } });
   assert.equal(noScope.isError, true, "scope is required");
   for (const gone of ["board_post", "board_read", "board_promote"]) assert.ok(!names.includes(gone), gone);
