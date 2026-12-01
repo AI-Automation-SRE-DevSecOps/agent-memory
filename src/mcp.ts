@@ -48,14 +48,20 @@ POLICY:\n${policyText()}`,
       summary: z.string().describe("one line"), body: z.string().optional(), name: z.string().optional().describe("reuse an existing name to update"),
       type: z.string().optional(), scope: z.enum(["global", "project"]).describe("global = true in any repo; project = only this project"), tags: z.array(z.string()).optional(),
       fields: z.record(z.string(), z.any()).optional().describe("extra fields for the type, e.g. {reason: '...'}"),
-      force: z.boolean().optional().describe("keep both even if a similar note exists"), project_dir: dirArg,
+      force: z.boolean().optional().describe("keep both even if a similar note exists"),
+      code: z.array(z.string()).optional().describe("code this note is about (Class.method, file.ts, /api/route): it comes up with that code and is flagged when the code changes. Code named in the text is linked automatically."),
+      project_dir: dirArg,
     },
   }, (a) => run(() => mem.save({ ...a, cwd: cwd(a.project_dir) })));
 
   s.registerTool("memory_project_use", {
     description: "Choose the project memory for a folder that is not in a git repo and has no project file (ask the user first): a new or existing project name, or none = global only. Remembered for that folder.",
     inputSchema: { name: z.string().optional().describe("project name, new or existing; omit for global only"), project_dir: dirArg },
-  }, (a) => run(() => { const id = chooseProject(cwd(a.project_dir), a.name ?? null); return id ? `this folder now uses project memory "${id}" (with global)` : "this folder now uses global memory only"; }));
+  }, (a) => run(async () => {
+    const id = chooseProject(cwd(a.project_dir), a.name ?? null);
+    const next = id ? (await import("./graph/hook.js")).graphKindQuestion(cwd(a.project_dir), "now") : null;
+    return (id ? `this folder now uses project memory "${id}" (with global)` : "this folder now uses global memory only") + (next ? `\n\n${next}` : "");
+  }));
 
   s.registerTool("memory_projects", {
     description: "The projects memory knows (id, notes, recipes, team runs). Use an id as scope projects/<id> to look at another project's memory.",
@@ -118,6 +124,54 @@ POLICY:\n${policyText()}`,
     description: "This project's team runs: id, done or in progress, run folder.",
     inputSchema: { project_dir: dirArg },
   }, (a) => run(() => board.runs(cwd(a.project_dir))));
+
+  // ---------- code graph ----------
+  const g = () => import("./graph/index.js");
+  const sys = z.boolean().optional().describe("ask the joined graph of the whole system this project is a part of");
+  s.registerTool("graph_status", {
+    description: "Code graph of this folder: built or not, fresh or stale, size, the parts of a folder of several projects, errors.",
+    inputSchema: { project_dir: dirArg },
+  }, (a) => run(async () => (await g()).status(cwd(a.project_dir))));
+  s.registerTool("graph_overview", {
+    description: "The architecture of this project (or system) in a few lines: parts, areas of the code, how areas depend on each other, the API between parts. Read it before planning a change that spans several areas.",
+    inputSchema: { system: sys, project_dir: dirArg },
+  }, (a) => run(async () => (await g()).askGraph(cwd(a.project_dir), "overview", [], {}, !!a.system).text));
+  s.registerTool("graph_api", {
+    description: "Endpoints between the parts of a system: method + route, the client code (e.g. mobile/web) that calls it, and the server handler that serves it. Use to trace a request from the app to the backend.",
+    inputSchema: { system: sys, project_dir: dirArg },
+  }, (a) => run(async () => (await g()).askGraph(cwd(a.project_dir), "api", [], {}, !!a.system).text));
+  s.registerTool("graph_pr_impact", {
+    description: "Impact of a change before it is merged: the code this branch (vs base, uncommitted work included) or GitHub PR changes, everything that depends on it (across parts of a system), hubs touched, tests to run. Use when reviewing a PR or before committing a risky change.",
+    inputSchema: { base: z.string().optional().describe("branch to compare with (default: the remote's default branch)"), pr: z.number().int().optional().describe("GitHub PR number (needs gh)"), depth: z.number().int().optional(), project_dir: dirArg },
+  }, (a) => run(async () => (await (await import("./graph/impact.js")).prImpact(cwd(a.project_dir), { base: a.base, pr: a.pr, depth: a.depth })).text));
+  s.registerTool("graph_notes", {
+    description: "Notes linked to code, and which may be out of date because that code changed or disappeared since the note was written.",
+    inputSchema: { project_dir: dirArg },
+  }, (a) => run(async () => (await import("./graph/notelinks.js")).notesReport(cwd(a.project_dir))));
+  s.registerTool("graph_feedback", {
+    description: "Say how a graph answer went (its id is under each answer of graph_query, graph_path, graph_explain, graph_affected): useful, dead_end, or wrong with what was right. Useful code ranks higher in later answers; a correction should be saved as a note linked to that code.",
+    inputSchema: { answer_id: z.string(), outcome: z.enum(["useful", "dead_end", "wrong"]), note: z.string().optional().describe("for wrong: what was right"), system: sys, project_dir: dirArg },
+  }, (a) => run(async () => { const m = await g(); const fb = await import("./graph/feedback.js"); return fb.recordFeedback(m.graphFor(cwd(a.project_dir), !!a.system).file, a.answer_id, a.outcome, a.note); }));
+  s.registerTool("graph_query", {
+    description: "Ask the code graph a structure question (how components connect, how a request flows, where X is handled). Use before grepping or reading many files.",
+    inputSchema: { question: z.string(), budget: z.number().int().optional().describe("answer size in tokens (default 2000)"), depth: z.number().int().optional(), system: sys, project_dir: dirArg },
+  }, (a) => run(async () => (await g()).askGraph(cwd(a.project_dir), "query", [a.question], { budget: a.budget, depth: a.depth }, !!a.system).text));
+  s.registerTool("graph_path", {
+    description: "Shortest path between two code elements (functions, classes, files, API routes) in the code graph: how A reaches B, following calls first. A name with several matches (login) is fine: every match is tried and the shortest path wins; the answer says which one was used.",
+    inputSchema: { from: z.string(), to: z.string(), system: sys, project_dir: dirArg },
+  }, (a) => run(async () => (await g()).askGraph(cwd(a.project_dir), "path", [a.from, a.to], {}, !!a.system).text));
+  s.registerTool("graph_affected", {
+    description: "What depends on a code element (callers, importers, across parts in a system): the blast radius of changing it.",
+    inputSchema: { name: z.string(), depth: z.number().int().optional(), system: sys, project_dir: dirArg },
+  }, (a) => run(async () => (await g()).askGraph(cwd(a.project_dir), "affected", [a.name], { depth: a.depth }, !!a.system).text));
+  s.registerTool("graph_explain", {
+    description: "One code element and its most connected neighbours, from the code graph.",
+    inputSchema: { name: z.string(), system: sys, project_dir: dirArg },
+  }, (a) => run(async () => (await g()).askGraph(cwd(a.project_dir), "explain", [a.name], {}, !!a.system).text));
+  s.registerTool("graph_build", {
+    description: "Build or update this folder's code graph now (only what changed). A folder of several projects needs the user's answer first (mem graph detect).",
+    inputSchema: { all: z.boolean().optional().describe("also every project of a workspace"), project_dir: dirArg },
+  }, (a) => run(async () => (await g()).build(cwd(a.project_dir), { all: !!a.all })));
 
   await s.connect(new StdioServerTransport());
 }

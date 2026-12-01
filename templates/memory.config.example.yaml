@@ -72,6 +72,34 @@ llm:
   model: "" # empty = default (claude: sonnet; cursor: your Cursor default)
   max_budget_usd: 0.5 # claude only: cost cap per call
 
+# Code graph: a map of the project's code (files, classes, functions, who calls and imports what, areas, hubs) kept in memory
+# next to its notes, so a session starts knowing the architecture and can ask "what calls X / what breaks if I change X /
+# how does A reach B" instead of grepping. Built into memory: code is parsed locally (tree-sitter), no LLM, nothing to install,
+# nothing leaves the machine. Reads 37 languages and formats: TypeScript/JavaScript, Python, Go, Java, Kotlin, Scala, C#, Rust,
+# Ruby, PHP, Swift, Dart, C, C++, Objective-C, Lua, Bash, Elixir, OCaml, ReScript, Solidity, Zig, Emacs Lisp, Vue, Svelte, and
+# (by pattern) Terraform/HCL, Kubernetes manifests, docker-compose, Dockerfile, SQL, Protobuf, GraphQL, Makefile,
+# Jenkinsfile/Groovy, PowerShell, R, Perl.
+# Which graph: the same project memory uses. A folder that is not a git repo but holds several projects is asked about once:
+# system (related parts, one joined graph), workspace (separate projects, a map only) or mixed (some related groups).
+codegraph:
+  enabled: false # true = build and use code graphs
+  on_session_start: build-if-stale # off | build-if-stale | always: a session start (re)builds in the background, never waits
+  max_files: 20000 # a project with more code files is skipped (raise it to graph it)
+  max_file_kb: 512 # bigger files (generated code, bundles) are skipped
+  timeout_sec: 600 # one build may take this long (work done so far is kept for the next build)
+  digest_tokens: 400 # size of the summary a session gets at start
+  prompt_hints: true # when a message names code (AuthService.Login, auth.go, /api/v1/login), add where it is, its callers, callees and endpoint
+  prompt_hint_tokens: 250 # most a message's hints may add (nothing is added when no code is named)
+  viz_node_limit: 4000 # graph.html shows at most this many nodes (the most connected)
+  languages: [] # only these (e.g. [python, typescript, terraform, kubernetes]); empty = all
+  ignore: [] # extra paths never parsed, e.g. ["**/migrations/**", "legacy/**"] (.gitignore is always respected)
+  include: [] # only these project ids (empty = all)
+  exclude: [] # project ids or folders (e.g. ~/Downloads) never graphed
+  container:
+    max_depth: 2 # how deep to look for projects inside a folder of several projects
+    link_threshold: 2 # how much evidence makes two parts "related" (API calls, shared contracts, compose, deps)
+    scan_files: 400 # files read per part when looking for links
+
 # Memory first; the vector DB only for document questions or weak memory matches.
 routing:
   memory_min_coverage: 0.6

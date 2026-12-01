@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { linkCode } from "../graph/notelinks.js";
 import path from "node:path";
 import { loadConfig } from "./config.js";
 import { noteFile, parseNote, removeNote, writeNote } from "./notes.js";
@@ -154,9 +155,10 @@ export function open(ref: string, cwd = process.cwd()): { id: string; text: stri
 export interface SaveInput {
   summary: string; body?: string; name?: string; type?: string; scope?: string;
   tags?: string[]; fields?: Record<string, unknown>; force?: boolean; cwd?: string; expires?: string;
+  code?: string[]; // code this note is about (names: Class.method, file.ts, /api/route); code named in the text is linked too
 }
 export type SaveResult =
-  | { action: "created" | "updated"; id: string; file: string }
+  | { action: "created" | "updated"; id: string; file: string; code?: string[]; code_unresolved?: string[] }
   | { action: "similar_exists"; similar: Hit[]; hint: string };
 
 export function save(input: SaveInput): SaveResult {
@@ -184,6 +186,9 @@ export function save(input: SaveInput): SaveResult {
     if (near.length)
       return { action: "similar_exists", similar: near, hint: `update it instead: save again with name "${near[0].id.split("/").pop()}" (or force to keep both)` };
   }
+  // project notes about code are linked to it (code graph), so they come up with that code and are flagged when it changes
+  const links = scope.startsWith("projects/") ? linkCode(input.cwd ?? process.cwd(), `${input.summary}\n${input.body ?? ""}`, input.code ?? []) : null;
+  const codeFields = links?.ids.length ? { code: links.ids, code_at: new Date().toISOString() } : {};
   const path = writeNote({
     name, type, scope, summary: input.summary,
     tags: input.tags ?? existing?.tags ?? [],
@@ -191,9 +196,10 @@ export function save(input: SaveInput): SaveResult {
     confidence: existing?.confidence ?? loadConfig().scoring.start_confidence,
     updated: today(),
     expires: input.expires ?? existing?.expires,
-    fields: { ...(existing?.fields ?? {}), ...(input.fields ?? {}) },
+    fields: { ...(existing?.fields ?? {}), ...(input.fields ?? {}), ...codeFields },
   });
-  return { action: existing ? "updated" : "created", id: `${scope}/${name}`, file: path };
+  return { action: existing ? "updated" : "created", id: `${scope}/${name}`, file: path,
+    ...(links?.labels.length ? { code: links.labels } : {}), ...(links?.unresolved.length ? { code_unresolved: links.unresolved } : {}) };
 }
 
 // ---------- projects ----------

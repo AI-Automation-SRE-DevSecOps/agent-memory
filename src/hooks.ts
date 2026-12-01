@@ -5,6 +5,7 @@ import { overview, ranks } from "./core/memory.js";
 import { changesSince, freshIndex } from "./core/search-index.js";
 import { searchChain, startProject, startQuestion } from "./core/scope.js";
 import { DAY_MS, inHome, memHome } from "./core/paths.js";
+import { graphHints, graphKindQuestion, graphUpdate, graphStart } from "./graph/hook.js";
 
 /**
  * Claude Code hooks: Claude Code runs these itself, so memory use doesn't depend on the AI remembering a rule.
@@ -21,7 +22,7 @@ import { DAY_MS, inHome, memHome } from "./core/paths.js";
 export interface HookInput {
   hook_event_name?: string; cwd?: string; transcript_path?: string; agent_transcript_path?: string;
   tool_name?: string; tool_input?: Record<string, unknown>;
-  stop_hook_active?: boolean; agent_type?: string; last_assistant_message?: string; session_id?: string;
+  stop_hook_active?: boolean; agent_type?: string; last_assistant_message?: string; session_id?: string; prompt?: string;
 }
 
 const WORK_TOOLS = new Set(["Write", "Edit", "NotebookEdit", "Bash", "Agent", "Task"]);
@@ -109,11 +110,11 @@ const seenFile = (session: string) => path.join(seenDir(), `${session.replace(/[
 
 /** What this session has seen: when it last got memory (ms), the notes in its overview, the lowest score shown there,
  *  its drawers, and the folder it started in (the rules about "which project" are about that folder, not where it is now). */
-interface Seen { at: number; shown: string[]; minRank: number; chain?: string[]; start?: string }
+interface Seen { at: number; shown: string[]; minRank: number; chain?: string[]; start?: string; kindAsked?: boolean }
 function seenBy(session: string): Seen | null {
   try {
     const j = JSON.parse(fs.readFileSync(seenFile(session), "utf8"));
-    return Number(j.at) ? { at: Number(j.at), shown: Array.isArray(j.shown) ? j.shown : [], minRank: j.minRank ?? Infinity, chain: Array.isArray(j.chain) ? j.chain : undefined, start: typeof j.start === "string" ? j.start : undefined } : null;
+    return Number(j.at) ? { at: Number(j.at), shown: Array.isArray(j.shown) ? j.shown : [], minRank: j.minRank ?? Infinity, chain: Array.isArray(j.chain) ? j.chain : undefined, start: typeof j.start === "string" ? j.start : undefined, kindAsked: j.kindAsked === true } : null;
   } catch { return null; }
 }
 function markSeen(session: string | undefined, seen: Seen) {
@@ -199,7 +200,9 @@ export function handleHook(input: HookInput): object | null {
       ? "\n" + (event === "SessionStart" ? startQuestion(cwd, projectIds()) : "No project memory is chosen for this folder yet: save only global notes, report project lessons to the lead.")
       : "";
     if (event === "SessionStart") markSeen(input.session_id, { at: Date.now(), shown: o.shown, minRank: o.minRank, chain, start: cwd }); // later prompts: only changes to these
-    return { hookSpecificOutput: { hookEventName: event, additionalContext: `Long-term memory (agent-memory), notes for ${cwd}:\n${o.text}\n${who} ${how}${ask}` } };
+    // The code graph only once the folder's project is known (the project question comes first).
+    const graph = start === "ask" ? null : graphStart(cwd, event === "SubagentStart");
+    return { hookSpecificOutput: { hookEventName: event, additionalContext: `Long-term memory (agent-memory), notes for ${cwd}:\n${o.text}\n${who} ${how}${ask}${graph ? `\n\n${graph}` : ""}` } };
   }
 
   if (event === "UserPromptSubmit") {
@@ -213,12 +216,19 @@ export function handleHook(input: HookInput): object | null {
     if (seen.chain && seen.chain.join() !== chain.join()) {
       // The project changed since the session started (e.g. the user just chose one for this folder): show its overview once.
       const o = overview(cwd, undefined, chain);
-      markSeen(input.session_id, { at: Date.now(), shown: o.shown, minRank: o.minRank, chain, start: cwd });
-      return { hookSpecificOutput: { hookEventName: event, additionalContext: `Long-term memory (agent-memory), project memory for this folder is now ${chain.join(" + ")}:\n${o.text}` } };
+      const kind = seen.kindAsked ? null : graphKindQuestion(cwd);
+      markSeen(input.session_id, { at: Date.now(), shown: o.shown, minRank: o.minRank, chain, start: cwd, kindAsked: seen.kindAsked || !!kind });
+      return { hookSpecificOutput: { hookEventName: event, additionalContext: [kind, `Long-term memory (agent-memory), project memory for this folder is now ${chain.join(" + ")}:\n${o.text}`].filter(Boolean).join("\n\n") } };
     }
     const { text, shown } = updates(cwd, seen);
-    markSeen(input.session_id, { at: Date.now(), shown, minRank: seen.minRank, chain, start: cwd }); // after reading: what the index noticed meanwhile is told
-    return text ? { hookSpecificOutput: { hookEventName: event, additionalContext: text } } : null; // nothing that matters changed: 0 tokens
+    // A folder of several projects not decided yet: the question goes next to the first message of the session (once per session,
+    // so a user who doesn't want to decide now isn't asked on every message).
+    const kind = seen.kindAsked ? null : graphKindQuestion(cwd);
+    markSeen(input.session_id, { at: Date.now(), shown, minRank: seen.minRank, chain, start: cwd, kindAsked: seen.kindAsked || !!kind }); // after reading: what the index noticed meanwhile is told
+    const graph = graphUpdate(cwd, seen.at);
+    const hints = graphHints(cwd, input.prompt);
+    const all = [kind, text, graph, hints].filter(Boolean).join("\n\n");
+    return all ? { hookSpecificOutput: { hookEventName: event, additionalContext: all } } : null; // nothing that matters changed: 0 tokens
   }
 
   if (event === "PreToolUse") {

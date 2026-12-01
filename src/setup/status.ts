@@ -1,13 +1,14 @@
 import fs from "node:fs";
 import { loadConfig } from "../core/config.js";
 import { freshIndex } from "../core/search-index.js";
-import { DAY_MS, memHome } from "../core/paths.js";
+import { DAY_MS, inHome, memHome } from "../core/paths.js";
 import { eventsSince } from "../core/stats.js";
 import { activeRuns } from "../board.js";
 import { lastDream, pendingDreams } from "../dreamer.js";
 import { listRecipes, recipeStats } from "../recipes/registry.js";
 import { installState } from "./install.js";
 import { isRepo, lastCommitDate, remoteUrl } from "./sync.js";
+import { graphSettings } from "../graph/settings.js";
 
 export function status(): string {
   if (!fs.existsSync(memHome())) return `No memory yet at ${memHome()}. Run: mem setup`;
@@ -49,6 +50,12 @@ export function status(): string {
     `  Mode        ${cfg.sync.mode}${remoteUrl() ? `  (${remoteUrl()})` : ""}`,
     `  Last commit ${isRepo() ? lastCommitDate() ?? "none" : "not a git repo"}`,
   ];
+  try {
+    const gs = graphSettings();
+    let graphs = 0;
+    try { for (const p of fs.readdirSync(inHome("projects"))) if (fs.existsSync(inHome("projects", p, "codegraph", "meta.json"))) graphs++; } catch { /* none */ }
+    lines.push("", "Code graph", `  ${gs.enabled ? `on · ${graphs} project graph(s) · mem graph status for this folder` : "off (codegraph.enabled in the config)"}`);
+  } catch { /* status never fails because of the graph */ }
   const warn: string[] = [];
   if (failing.length) warn.push(`  ⚠ ${failing.length} recipe(s) failing: ${failing.map((r) => r.name).join(", ")}`);
   if (stale) warn.push(`  ⚠ ${stale} note(s) unused for 90+ days (the cleanup will review them)`);

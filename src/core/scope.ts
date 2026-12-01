@@ -24,7 +24,7 @@ const MANIFEST_EXT = /\.(csproj|fsproj|vbproj|sln|tf|cabal|gemspec|nimble)$/;
 export const real = (p: string) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
 
 /** Folders that are never a project by themselves, even if a project file is in them (you can still choose one for them). */
-function neverProject(dir: string): boolean {
+export function neverProject(dir: string): boolean {
   const home = os.homedir();
   const plain = ["/", home, os.tmpdir(), "/tmp", "/private/tmp", "/var", "/Users", "/home",
     ...["Desktop", "Downloads", "Documents", "Library", "workspace", "projects", "src", "code", "dev", "repos", "git"].map((d) => path.join(home, d))];
@@ -56,7 +56,7 @@ function gitProject(dir: string): Found | null {
 }
 
 /** Step 3: a manifest file in this exact folder? */
-function hasManifest(dir: string): boolean {
+export function hasManifest(dir: string): boolean {
   if (neverProject(dir)) return false;
   try { return fs.readdirSync(dir).some((f) => MANIFESTS.has(f) || MANIFEST_EXT.test(f)); } catch { return false; }
 }
